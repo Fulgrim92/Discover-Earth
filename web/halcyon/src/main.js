@@ -35,13 +35,14 @@
 // Debug: dbg=1 no water, 2 terrain albedo, 3 sun shadow, 4 terrain normal, 5 water reflection only, 6 water
 // refraction only, 7 water normal, 8 no fog, 9 no clouds. staged=1 (+verbose=1) times each pass of a static shot separately.
 import { G, H, fail, initDevice, Unsupported, bgl, bindGroup, tex, buffer, FRAME_FLOATS, VIEW_FLOATS, FO, VO, pipelinesReady,
-  setTimerBase, tsBoth, TS_BAKE, TS_OPAQUE, TS_CLOUDS, TS_COMPOSITE, TS_FX, TS_BLOOM, TS_FINAL, TS_LIFE, TS_WEATHER,
+  setTimerBase, tsBoth, TS_TSHADE, TS_ATMO, TS_RMAP, TS_FPREP, TS_BAKE, TS_OPAQUE, TS_CLOUDS, TS_COMPOSITE, TS_FX, TS_BLOOM, TS_FINAL, TS_LIFE, TS_WEATHER,
   TS_FLORA, TS_FAUNA } from './gpu.js';
 import { TABLE, ROWF, F, realmCentre, CURATED, REALM_NAMES } from './realms.js';
 import { skyTick, SKY_IN } from './realms.js';
 import { wxTick, WX_IN, WX_CAM, WX_BOLT, WX_PIN } from './weather.js'; // weather at the camera (sky programmer) // the sky turns (sky programmer)
 import { skyEncRows, skyEncFrame, skyEncDirector } from './skyenc.js'; // sky encounters 16-25 (sky programmer)
 import { heightAt, heightBatch, blendAtA, W_IN, W_NEAR, setFootprint } from './world.js';
+import { realmWeightsA, W_ID, W_W } from './realms.js'; // heightcheck: CPU realm weights vs the GPU realm map
 import { CLK, C_DT, C_TIME, C_FRAME_MS, C_PREV } from './clock.js';
 import { quatFromYawPitchRoll, quatRotate, mat4ViewRot, mat4PerspRevZ, mat4Mul, mat4Invert } from './math.js';
 import * as clipmap from './fx/clipmap.js';
@@ -52,6 +53,8 @@ import * as post from './fx/post.js';
 import * as rings from './fx/rings.js';
 import * as drone from './fx/drone.js';
 import { createSim } from './sim/index.js';
+import { aim as herdAim, AIM as HERD_AIM } from './fx/herd.js';
+import { phys as IN_PHYS, buttons as IN_BUTTONS } from './sim/input.js'; // direct bindings: no namespace getter per frame
 import { createPlayer, simState } from './script.js';
 import * as perf from './perf.js';
 import { startOverlay, showMessage, benchPanel } from './ui.js';
@@ -83,6 +86,7 @@ const P = {
   script: Q.get('script') || '', fps: num('fps', 60), free: num('free', 0) > 0, present: num('present', 1) > 0,
   stride: SCRIPT_STRIDE(), alloc: num('alloc', 0) > 0, warm: num('warm', 600), frames: num('frames', 0), audio: num('audio', 0) > 0,
   dynres: num('dynres', -1), target: num('target', 11), hdr: num('hdr', 0) > 0, sim: num('sim', -1), simt: num('simt', 0.5),
+  track: Q.has('track') ? Q.get('track').split(',').map(parseFloat) : null, // species, distance, height: aim at a herd
   orbit: Q.has('orbit') ? Q.get('orbit').split(',').map(parseFloat) : null, timer: num('timer', 1) > 0,
   grab: num('grab', 0) | 0, campose: Q.has('campose') ? Q.get('campose').split(',').map(parseFloat) : null,
 };
@@ -96,7 +100,7 @@ P.xrenter = P.xrmock > 0 && (P.shot || P.alloc || num('xrenter', 0) > 0);
 // ---------- ablation (?off=) ----------
 // bit i of Frame.flags = OFF_NAMES[i]; the same bits are named constants OFF_* in wgsl/common.wgsl
 export const OFF_NAMES = ['flora', 'fauna', 'particles', 'tshadow', 'tdetail', 'tao', 'fshadow', 'clouds', 'cloudshadow',
-  'water', 'rings', 'drone', 'msaa', 'tmat', 'trealm', 'tflat', 'tgeo', 'tvert', 'sky', 'tgrid', 'veil', 'atmo', 'rain']; // tmat..tgrid: terrain-art's bits
+  'water', 'rings', 'drone', 'msaa', 'tmat', 'trealm', 'tflat', 'tgeo', 'tvert', 'sky', 'tgrid', 'veil', 'atmo', 'rain', 'tlive']; // tmat..tgrid, tlive: terrain-art's bits
 const OFF_ALL = (1 << 13) - 1; // off=all: the original 13 costs (the terrain diagnostic bits are not costs)
 export const OFF_FLORA = 1, OFF_FAUNA = 2, OFF_PARTICLES = 4, OFF_TSHADOW = 8, OFF_TDETAIL = 16, OFF_TAO = 32,
   OFF_FSHADOW = 64, OFF_CLOUDS = 128, OFF_CLOUDSHADOW = 256, OFF_WATER = 512, OFF_RINGS = 1024, OFF_DRONE = 2048,
@@ -113,7 +117,10 @@ function parseOff(list) {
   }
   return b;
 }
-const OFF = Q.has('off') ? parseOff(Q.get('off')) : 0;
+// the baked terrain material (terrain.wgsl fsMatBake) is opt-in (tbake=1) until it matches the live path at 1:1:
+// by default every pixel takes the live material path and the material bake does not run (off=tlive)
+const OFF_TLIVE_BIT = 1 << OFF_NAMES.indexOf('tlive');
+const OFF = (Q.has('off') ? parseOff(Q.get('off')) : 0) | (Q.get('tbake') === '1' ? 0 : OFF_TLIVE_BIT);
 H.off = OFF_NAMES.filter((n, i) => OFF & (1 << i));
 const SCRIPTED = P.script !== '';
 const CAPTURE = P.shot && SCRIPTED;         // tools/play.mjs drives frames through __halcyon.capture(t)
@@ -336,6 +343,7 @@ async function init() {
     });
   }
   perf.initTimer();
+  if (P.bench) perf.guardInstall(); // every pass of a frame must be timed (perf.js pass guard)
   // on in play and in bench unless dynres=0 (or a fixed scale=); off for shots and the alloc gate, which need fixed targets
   perf.dyn.enabled = P.scale > 0 ? false : P.dynres >= 0 ? P.dynres > 0 : !P.shot && !P.alloc;
   perf.dyn.target = P.target;
@@ -492,7 +500,13 @@ function keyLightDir(fr, row) {
   k[2] = (row[s8] + drift * 0.25) * R; k[3] = (row[s8 + 1] + drift * 0.5) * R;
   k[4] = (0.2126 * row[s1] + 0.7152 * row[s1 + 1] + 0.0722 * row[s1 + 2]) * row[s0 + 2] * ss(-0.035, 0.06, Math.sin(k[0])) + 1e-5;
   k[5] = 1 / (Math.max(Math.sin(k[2]), 0) + 0.50572 * Math.pow(Math.max(k[2] / R + 6.07995, 0.3), -1.6364));
-  k[5] = 0.9493 * row[s8 + 2] * ss(-0.035, 0.06, Math.sin(k[2])) * Math.exp(-0.22 * k[5]);
+  k[5] = row[s8 + 2] * ss(-0.035, 0.06, Math.sin(k[2])) * Math.exp(-0.22 * k[5]); // moon colour scale (MOON_COL)
+  // the key light colour (sun + moon) for pixels of the camera's own pure realm: FR.mc[9].xyz (terrain.wgsl)
+  const kc = FO.mc + 36;
+  fr[kc] = row[s1] * row[s0 + 2] * ss(-0.035, 0.06, Math.sin(k[0])) + 0.94 * k[5];
+  fr[kc + 1] = row[s1 + 1] * row[s0 + 2] * ss(-0.035, 0.06, Math.sin(k[0])) + 0.95 * k[5];
+  fr[kc + 2] = row[s1 + 2] * row[s0 + 2] * ss(-0.035, 0.06, Math.sin(k[0])) + k[5];
+  k[5] *= 0.951484; // luma(MOON_COL), as common.wgsl keyLight weighs the moon
   fr[o] = Math.sin(k[1]) * Math.cos(k[0]) * k[4] + Math.sin(k[3]) * Math.cos(k[2]) * k[5];
   fr[o + 1] = Math.sin(k[0]) * k[4] + Math.sin(k[2]) * k[5];
   fr[o + 2] = -Math.cos(k[1]) * Math.cos(k[0]) * k[4] - Math.cos(k[3]) * Math.cos(k[2]) * k[5];
@@ -547,6 +561,7 @@ function prepareFrame() {
   const el = ((rowTmp[s0] + drift * 0.5) * Math.PI) / 180, az = ((rowTmp[s0 + 1] + drift) * Math.PI) / 180;
   fr[FO.sun] = Math.sin(az) * Math.cos(el); fr[FO.sun + 1] = Math.sin(el); fr[FO.sun + 2] = -Math.cos(az) * Math.cos(el); fr[FO.sun + 3] = drift;
   KLS[7] = drift; keyLightDir(fr, rowTmp); // the key light is the sun or the moon (common.wgsl keyLight), FR.sun its direction
+  fr[FO.mc + 39] = W_ID[1] < 0 && drift === 0 ? W_ID[0] : -1; // FR.mc[9].w: the camera's realm when it is pure (terrain.wgsl)
   fr[FO.time] = timeS; fr[FO.time + 1] = dt; fr[FO.time + 2] = frameNo; fr[FO.time + 3] = P.quality;
   fr[FO.flags] = OFF; fr[FO.mc + 19] = W_NEAR[2]; // FR.mc[4].w: the camera's nearest realm (trealm ablation)
   if (OFF & OFF_FAUNA) for (let i = 0; i < 4; i++) fr[FO.row + F.V2 * 4 + i] = 0; // no fauna anywhere (incl. jellies)
@@ -567,9 +582,13 @@ function renderFrame(bakeAll) {
   TSLOT[0] = slot;
   setTimerBase(slot, 0);
   const enc = G.device.createCommandEncoder();
-  if (clipmap.update(ctx, enc, cam[0], cam[2], bakeAll) > 0) perf.markRan(slot, TS_BAKE);
+  clipmap.update(ctx, enc, cam[0], cam[2], bakeAll);
+  if (clipmap.ran[0]) perf.markRan(slot, TS_BAKE);
+  if (clipmap.ran[1]) perf.markRan(slot, TS_RMAP);
   terrain.setup(ctx, cam[0], cam[2]);
   atmo.bake(enc, cam); // + the cloud-shadow map window, in ctx.frame
+  perf.markRan(slot, TS_ATMO);
+  flora.prepRan[0] = 0;
   G.queue.writeBuffer(ctx.frameBuf, 0, ctx.frame);
   G.queue.writeBuffer(realmBufG, 0, TABLE); // the suns moved (skyTime)
   // VR: each view renders into its own sub-image (a texture-array layer, or one half of a side-by-side texture)
@@ -584,7 +603,8 @@ function renderFrame(bakeAll) {
   perf.markRan(slot, TS_OPAQUE); perf.markRan(slot, TS_COMPOSITE); perf.markRan(slot, TS_FX);
   if (splitDesc) { perf.markRan(slot, TS_FLORA); perf.markRan(slot, TS_FAUNA); }
   perf.markRan(slot, TS_BLOOM); perf.markRan(slot, TS_FINAL);
-  perf.markRan(slot, TS_CLOUDS);
+  perf.markRan(slot, TS_CLOUDS); perf.markRan(slot, TS_TSHADE);
+  if (flora.prepRan[0]) perf.markRan(slot, TS_FPREP);
   perf.frameEnd(enc, slot);
   CMD[0] = enc.finish();
   G.queue.submit(CMD);
@@ -599,11 +619,51 @@ function cameraFromSim() {
   for (let i = 0; i < 8; i++) cam[i] = c[i];
   q4[0] = cam[3]; q4[1] = cam[4]; q4[2] = cam[5]; q4[3] = cam[6];
 }
+// track= camera: TRK x, y, z, lift, chosen yaw, chosen, aim height; TRK_AH the aim height above the ground per species
+const TRK = new Float64Array(7), TRK_AH = new Float64Array([0.5, 1.0, 0.6, 0.3, 0.25, 1.3, 2]);
+// the camera dist metres from the herd's aim along yw, hy above it, lifted until no ground rises above the sight line
+function trackPose(yw, d, hy) {
+  TRK[0] = HERD_AIM[0] - Math.sin(yw) * d; TRK[2] = HERD_AIM[2] + Math.cos(yw) * d;
+  TRK[1] = Math.max(heightAt(TRK[0], TRK[2]) + 0.5, HERD_AIM[1] + hy); TRK[3] = 0;
+  for (let i = 1; i < 12; i++) {
+    const f = i / 12, gx = TRK[0] + (HERD_AIM[0] - TRK[0]) * f, gz = TRK[2] + (HERD_AIM[2] - TRK[2]) * f;
+    const ly = TRK[1] + (TRK[6] - TRK[1]) * f, gh = heightAt(gx, gz) + 0.3;
+    if (gh > ly) { const u = (gh - ly) / (1 - f); TRK[1] += u; TRK[3] += u; }
+  }
+}
 function cameraFromUrl() {
   quatFromYawPitchRoll(q4, yaw, pitch, 0);
   cam[0] = camPos[0]; cam[1] = camPos[1]; cam[2] = camPos[2];
   cam[3] = q4[0]; cam[4] = q4[1]; cam[5] = q4[2]; cam[6] = q4[3]; cam[7] = (P.fov * Math.PI) / 180;
   if (P.campose) { for (let i = 0; i < 8; i++) cam[i] = P.campose[i]; q4[0] = cam[3]; q4[1] = cam[4]; q4[2] = cam[5]; q4[3] = cam[6]; }
+  // track=species,dist,height: frame the nearest herd of that species from dist metres along the shot's yaw
+  if (P.track && herdAim(P.track[0] | 0, CLK[C_TIME], camPos[0], camPos[2])) {
+    const sp = P.track[0] | 0, d = P.track[1] || 10, hy = P.track[2] || 2;
+    TRK[6] = HERD_AIM[1] + TRK_AH[Math.min(sp, 6)];
+    // the side to shoot from is chosen once, near the shot's yaw: the one with the least lift over the ground in
+    // between, the camera's ground nearest the herd's, and (land animals) not over water
+    if (!TRK[5]) {
+      // the key light of the shot's realm at its time of day (the sun, or the moon while the sun is down): the
+      // camera keeps it beside or behind, never shoots into it (a backlit animal is a black cut-out)
+      SKY_IN[0] = -Math.sin((SKY_TOD >= 0 ? SKY_TOD : (CLK[C_TIME] / SKY_PERIOD) % 1) * 2 * Math.PI); skyTick();
+      const ro = Math.max(P.realm, 0) * ROWF, moon = TABLE[ro + F.S0 * 4] < 0 ? 1 : 0;
+      const laz = (TABLE[ro + (moon ? F.S8 : F.S0) * 4 + 1] * Math.PI) / 180;
+      let best = 1e30;
+      for (let k = 0; k < 16; k++) {
+        const dy = ((k + 1) >> 1) * (k & 1 ? 1 : -1) * (Math.PI / 8), yw = yaw + dy;
+        trackPose(yw, d, hy);
+        const gc = heightAt(TRK[0], TRK[2]);
+        const c = TRK[3] * 2 + Math.abs(gc - HERD_AIM[1]) * 0.5 + Math.abs(dy) * 0.6 + (sp !== 4 && gc < 0.3 ? 20 : 0) +
+          Math.max(Math.sin(yw) * Math.sin(laz) + Math.cos(yw) * Math.cos(laz), 0) * 4;
+        if (c < best) { best = c; TRK[4] = yw; }
+      }
+      TRK[5] = 1;
+    }
+    trackPose(TRK[4], d, hy);
+    cam[0] = TRK[0]; cam[1] = TRK[1]; cam[2] = TRK[2];
+    quatFromYawPitchRoll(q4, TRK[4], Math.atan2(TRK[6] - cam[1], d), 0);
+    cam[3] = q4[0]; cam[4] = q4[1]; cam[5] = q4[2]; cam[6] = q4[3];
+  }
   // orbit=dist,azimuth,elevation (deg): look at the drone from around it (static shots with sim=1)
   if (P.orbit && R.sim) {
     const d = R.sim.drone, r = P.orbit[0], az = (P.orbit[1] * Math.PI) / 180, el = ((P.orbit[2] || 0) * Math.PI) / 180;
@@ -647,7 +707,7 @@ function frame(now) {
     if (STATIC) cameraFromUrl(); else cameraFromSim();
     // gamepad d-pad left: Enter VR (a gamepad press may not count as a user gesture: then the control says so)
     if (XR.state > 0 && XR.click) {
-      const b = sim._dbg.IN.buttons[14] > 0.5 ? 1 : 0;
+      const b = IN_BUTTONS[14] > 0.5 ? 1 : 0;
       if (b && !XRI[3]) XR.click();
       XRI[3] = b;
     }
@@ -768,7 +828,7 @@ function xrFrame(now, xf) {
   nViews = n;
   for (let i = 0; i < n; i++) xr.fillView(ctx.views[i], i);
   if (XVIG[0] >= 0) for (let i = 0; i < n; i++) ctx.views[i].anc[3] = XVIG[0];
-  if (sim) xrfx.update(sim, sim._dbg.IN.phys, XR.mode, XR.vignette);
+  if (sim) xrfx.update(sim, IN_PHYS, XR.mode, XR.vignette);
   renderFrame(frameNo === 0);
   if (P.alloc) allocFrame();
   if (SCRIPTED && R.player.done) R.player.reset(P.alloc);
@@ -837,6 +897,7 @@ function adapterInfo() {
 // ---------- ?alloc=1 (tools/alloc.mjs) ----------
 // warm up, force a GC, mark, run `frames` frames, force a GC, mark. The harness reads --trace-gc between marks.
 const AL = { phase: 0, f0: 0 };
+function HEAP() { const m = performance.memory; return m ? m.usedJSHeapSize | 0 : -1; }
 function allocFrame() {
   if (AL.phase === 0 && frameNo >= P.warm) {
     AL.phase = 1; AL.f0 = frameNo;
@@ -846,13 +907,20 @@ function allocFrame() {
     allocMark('end');
   }
 }
+// the end mark falls inside the sampled window: it only writes small ints into the records made at the start
+// (t starts as a double so its field never changes representation; __halcyon.alloc is attached at load, because
+// adding a property to __halcyon at the start mark changes its map and deoptimises the frame loop mid-window)
+const AL_REC = { start: { frame: 0, heap: 0, t: -0.5 }, end: { frame: 0, heap: 0, t: -0.5 } };
+if (P.alloc) H.alloc = AL_REC;
+// the end heap is read when the harness reads the record, after the window (the frame loop has stopped by then):
+// performance.memory makes a new object on every read
+if (P.alloc) Object.defineProperty(AL_REC.end, 'heap', { enumerable: true, get() { if (globalThis.gc) globalThis.gc(); return HEAP(); } });
 function allocMark(which) {
-  // runs twice per test, outside the measured steady state
+  // runs twice per test, at the edges of the measured steady state 
   if (globalThis.gc) { globalThis.gc(); globalThis.gc(); }
-  const m = performance.memory;
-  H.alloc = H.alloc || {};
-  H.alloc[which] = { frame: frameNo, heap: m ? m.usedJSHeapSize : -1, t: performance.now() };
-  console.log('HALCYON_ALLOC_' + which.toUpperCase() + ' ' + frameNo);
+  const r = which === 'start' ? AL_REC.start : AL_REC.end;
+  r.frame = frameNo;
+  if (which === 'start') { r.heap = HEAP(); r.t = performance.now(); console.log('HALCYON_ALLOC_START ' + frameNo); }
   if (H.onAlloc) H.onAlloc(which);
   // tools/alloc.mjs binds this before the page loads, so it never has to evaluate script in the page while the
   // frame loop runs (each evaluate touches the global object and deoptimises the frame loop)
@@ -933,10 +1001,55 @@ async function heightCheck() {
     }
   }
   const sampled = { n: levels.length * per, maxErr: sMax, meanErr: sSum / (levels.length * per), worst: sWorst };
-  H.heightcheck = { n, maxErr, meanErr: sum / n, worst, sampled, f32filter: G.f32filter, clipFormat: clipmap.clip.format,
-    pass: maxErr < 0.15 && sMax < 0.15 };
+  const realm = await realmCheck();
+  H.heightcheck = { n, maxErr, meanErr: sum / n, worst, sampled, realm, f32filter: G.f32filter, clipFormat: clipmap.clip.format,
+    pass: maxErr < 0.15 && sMax < 0.15 && realm.pass };
+  if (!realm.pass) fail('heightcheck failed: GPU realm map and CPU realmWeightsA disagree: ' + JSON.stringify(realm.worst));
   if (maxErr >= 0.15) fail('heightcheck failed: max error ' + maxErr.toFixed(3) + ' m at ' + JSON.stringify(worst));
   if (sMax >= 0.15) fail('heightcheck failed: sampled height off by ' + sMax.toFixed(3) + ' m at ' + JSON.stringify(sWorst));
+}
+
+// The GPU skin weights (clip.wgsl realmWeightsMap: the 64 m realm map, rgba8, bilinear) against realms.js
+// realmWeightsA (what heights, fauna homes and spawns use): 500 points around each curated realm centre (inside 4 km).
+// diff: the largest weight difference of any realm at the point; texel: the same, but against the best CPU point within
+// one map texel (64 m), i.e. agreement to within a texel. Pass: texel <= 0.05 and the dominant realm agrees wherever
+// the CPU's dominant weight is >= 0.6.
+async function realmCheck() {
+  const ids = [], N = 500;
+  for (let k = 0; k < CURATED.length; k += 3) if (ids.indexOf(CURATED[k + 2]) < 0) ids.push(CURATED[k + 2]);
+  const pts = new Float32Array(ids.length * N * 12);
+  for (let r = 0; r < ids.length; r++) {
+    const c = realmCentre(ids[r], [0, 0]);
+    for (let k = 0; k < N; k++) {
+      const h1 = Math.imul(k + 1, 0x9e3779b1) ^ Math.imul(r + 11, 0x85ebca6b);
+      const a = ((h1 >>> 8) % 6283) / 1000, rad = 4000 * Math.sqrt(((Math.imul(h1, 0x27d4eb2f) >>> 8) % 10000) / 10000);
+      const o = (r * N + k) * 12;
+      pts[o] = c[0] + rad * Math.cos(a); pts[o + 1] = c[1] + rad * Math.sin(a);
+    }
+  }
+  const g = await clipmap.probeRealm(ctx, pts);
+  const cpu = new Float64Array(12);
+  const cpuAt = (x, z) => { W_IN[0] = x; W_IN[1] = z; realmWeightsA(); cpu.fill(0); for (let s = 0; s < 4; s++) if (W_ID[s] >= 0) cpu[W_ID[s]] += W_W[s]; };
+  const dif = (o) => { let m = 0; for (let i = 0; i < 12; i++) m = Math.max(m, Math.abs(cpu[i] - g.w[o + i])); return m; };
+  let maxD = 0, maxT = 0, worst = null, flips = 0, perRealm = {};
+  for (let r = 0; r < ids.length; r++) {
+    let rMax = 0;
+    for (let k = 0; k < N; k++) {
+      const o = (r * N + k) * 12, x = pts[o], z = pts[o + 1];
+      cpuAt(x, z);
+      const d0 = dif(o);
+      let cb = 0, cw = 0, gb = 0, gw = 0;
+      for (let i = 0; i < 12; i++) { if (cpu[i] > cw) { cw = cpu[i]; cb = i; } if (g.w[o + i] > gw) { gw = g.w[o + i]; gb = i; } }
+      if (cw >= 0.6 && cb !== gb) flips++;
+      let dt = d0;
+      for (let j = -1; j <= 1 && dt > 0; j++) for (let i = -1; i <= 1; i++) { cpuAt(x + i * 64, z + j * 64); dt = Math.min(dt, dif(o)); }
+      if (d0 > maxD) maxD = d0;
+      if (dt > maxT) { maxT = dt; worst = { realm: ids[r], x, z, diff: d0, texel: dt }; }
+      rMax = Math.max(rMax, dt);
+    }
+    perRealm[REALM_NAMES[ids[r]] || ids[r]] = Math.round(rMax * 1000) / 1000;
+  }
+  return { n: ids.length * N, maxDiff: maxD, maxTexel: maxT, dominantFlips: flips, perRealm, worst, mapAt: g.at, pass: maxT <= 0.05 && flips === 0 };
 }
 
 // verbose shot mode: run each stage of view 0 as its own submit and log its time (finds slow or crashing passes)
