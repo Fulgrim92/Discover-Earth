@@ -281,7 +281,9 @@ struct VO { @builtin(position) pos: vec4f }
       let dd = nh * nh * (a2 - 1.0) + 1.0;
       rc += sunCol() * min(a2 / (PI * dd * dd) * 0.25, 60.0) * sstep(0.0, 0.05, L.y) * cloudShadow(P, L, rw);
       // refraction + absorption
-      let thick = min(dist - tw, depth / max(-d.y, 0.02));
+      // never negative: within the distance quantisation margin the floor can sit just in front of the surface, and a
+      // negative path made transmission > 1 and subtracted the scatter colour (magenta / cyan strokes along shores)
+      let thick = max(min(dist - tw, depth / max(-d.y, 0.02)), 0.0);
       let ruv = clamp(uv + n.xz * 0.04 * min(depth, 4.0) / (1.0 + tw * 0.02), vec2f(0.0), vec2f(1.0));
       var under = textureSampleLevel(sceneT, linS, ruv, 0.0).rgb;
       let dist2 = textureSampleLevel(distT, linS, ruv, 0.0).x;
