@@ -508,22 +508,27 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
   // span (6 m, three mesh quads on coarse levels) so the mesh never draws them as teeth.
   if (t.t10.x > 0.001) {
     let F = footprint();
-    var hm = t.t10.w + 22.0 * vn(p * (1.0 / 300.0), 411u) + 5.0 * vn(p * (1.0 / 60.0), 412u) * octW(60.0, F);
-    let wq = p * (1.0 / 520.0) + 0.35 * vec2f(vn(p * (1.0 / 900.0), 413u), vn(p * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u));
+    // slickrock domes (rounded swells 20-60 m across) on the mesa
+    let dom = sstep(-0.25, 0.85, vn(p * (1.0 / 70.0), 429u));
+    var hm = t.t10.w + 22.0 * vn(p * (1.0 / 300.0), 411u) + 5.0 * vn(p * (1.0 / 60.0), 412u) * octW(60.0, F) +
+      9.0 * dom * dom * octW(70.0, F);
+    // the slot centre line meanders at 60-120 m on top of the 520 m course
+    let mq = 0.045 * vec2f(vn(p * (1.0 / 85.0), 478u), vn(p * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
+    let wq = p * (1.0 / 520.0) + 0.35 * vec2f(vn(p * (1.0 / 900.0), 413u), vn(p * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mq;
     let n1 = vnoised(wq, 415u);
     let d1 = abs(n1.x) / max(length(n1.yz) * (1.0 / 520.0), 1e-5);
-    let amph = sstep(0.5, 0.8, vn(p * (1.0 / 700.0), 417u));
-    let hw1 = t.t10.y * (0.35 + 0.4 * sstep(-0.3, 0.6, vn(p * (1.0 / 300.0), 416u))) + 55.0 * amph;
-    let wall = max(6.0, 6.0 * F);
+    let hw1 = t.t10.y * (0.25 + 0.75 * sstep(-0.3, 0.6, vn(p * (1.0 / 300.0), 416u)));
+    let wall = max(4.0, 6.0 * F);
     let cut1 = sstep(hw1 + wall, hw1, d1);
-    let wq2 = p * (1.0 / 210.0) + 0.3 * vec2f(vn(p * (1.0 / 380.0), 423u), vn(p * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u));
+    let wq2 = p * (1.0 / 210.0) + 0.3 * vec2f(vn(p * (1.0 / 380.0), 423u), vn(p * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mq * 2.4;
     let n2 = vnoised(wq2, 425u);
     let d2 = abs(n2.x) / max(length(n2.yz) * (1.0 / 210.0), 1e-5);
-    let hw2 = t.t10.y * 0.3;
+    let hw2 = t.t10.y * 0.45;
     let cut2 = sstep(hw2 + wall, hw2, d2) * sstep(0.0, 0.35, vn(p * (1.0 / 450.0), 426u)); // side slots end in the mesa
-    let dep = t.t10.z * (0.75 + 0.25 * vn(p * (1.0 / 420.0), 418u));
-    let flo = 1.5 * vn(p * (1.0 / 25.0), 427u) * octW(25.0, F); // sand floor ripples
-    let ha = hm - max(dep * cut1, dep * 0.55 * cut2) + flo * max(cut1, cut2);
+    let dep = t.t10.z * (0.85 + 0.3 * vn(p * (1.0 / 420.0), 418u));
+    let cm = max(cut1, cut2);
+    let flo = 0.8 * vn(p * (1.0 / 18.0), 427u) * octW(18.0, F) * cm * cm * cm * cm; // sand floor ripples
+    let ha = hm - max(dep * cut1, dep * 0.55 * cut2) + flo;
     h = mix(h, ha, t.t10.x);
     o.mB.z = max(o.mB.z, max(cut1, cut2) * t.t10.x); // slot mask (material: sand floor, bounce light)
   }
