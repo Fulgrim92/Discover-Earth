@@ -422,7 +422,9 @@ function sec33() {
     const d = Math.sqrt(wvx * wvx + wvy * wvy);
     const e = d - T[37] * (1 + 0.1 * (NI[0] = px * (1 / 900), NI[1] = py * (1 / 900), vnoised(403), N3[0]));
     let lag = -T[38] * (0.25 + 0.75 * (SX[2] = e, SX[0] = -60, SX[1] = -520, sstepA(), SX[3])) +
-      2.5 * (NI[0] = px * (1 / 75), NI[1] = py * (1 / 75), vnoised(404), N3[0]) * (F > 0 ? (SX[2] = 75, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1);
+      1.2 * (NI[0] = px * (1 / 75), NI[1] = py * (1 / 75), vnoised(404), N3[0]) * (F > 0 ? (SX[2] = 75, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1);
+    lag -= 13 * (SX[2] = Math.abs((NI[0] = px * (1 / 1100), NI[1] = py * (1 / 1100), vnoised(428), N3[0])), SX[0] = 0.07, SX[1] = 0, sstepA(), SX[3]) *
+      (SX[2] = e, SX[0] = -150, SX[1] = -400, sstepA(), SX[3]);
     const kc = 170;
     const gx = Math.floor(px / kc), gy = Math.floor(py / kc);
     let kn = 0;
@@ -454,7 +456,7 @@ function sec33() {
       const rqx = px * (1 / 160) + 0.3 * (NI[0] = px * (1 / 400), NI[1] = py * (1 / 400), vnoised(420), N3[0]);
       const rqy = py * (1 / 160) + 0.3 * (NI[0] = px * (1 / 400) + 5, NI[1] = py * (1 / 400) + 3, vnoised(421), N3[0]);
       const core = T[39] * Math.pow(k, 1.6) * (0.75 + 0.5 * (NI[0] = rqx, NI[1] = rqy, FT[1] = 160, rfbm(4, 422), FB[0])) - 8;
-      ha = Math.max(ha, core);
+      ha = Math.max(ha, core - 3.9 * (SX[2] = core, SX[0] = 0, SX[1] = 6, sstepA(), SX[3]));
     }
     h = h * (1 - T[36]) + ha * T[36];
   }

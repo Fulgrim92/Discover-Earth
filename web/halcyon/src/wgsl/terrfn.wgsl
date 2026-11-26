@@ -454,9 +454,9 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
   // weight, so a border morphs from one landform into the other ----
 
   // Coral Atoll (T9: weight, ring radius m, lagoon depth m, core height m): a ring reef around the realm site with
-  // sand motus on it, a lagoon of 2-30 m with patch reefs rising to the surface, a steep outer drop-off to the deep
-  // ocean, and a jungle-clad volcanic core in the middle. Deep ocean beyond ~700 m outside the ring, so a nearest-
-  // site switch far out at sea joins level ocean floors.
+  // sand motus on it, a lagoon of 2-7 m over white sand with a deeper channel and patch reefs rising to the surface,
+  // a steep outer drop-off to the deep ocean, and a jungle-clad volcanic core in the middle. Deep ocean beyond
+  // ~700 m outside the ring, so a nearest-site switch far out at sea joins level ocean floors.
   if (t.t9.x > 0.001) {
     let F = footprint();
     let c = NEAR_SITE;
@@ -464,7 +464,9 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
     let d = length(wv);
     let e = d - t.t9.y * (1.0 + 0.1 * vn(p * (1.0 / 900.0), 403u)); // + outside the rim's centre line
     // lagoon floor: shallow sand near the rim, deeper toward the middle, sand waves; patch reefs (bommies)
-    var lag = -t.t9.z * (0.25 + 0.75 * sstep(-60.0, -520.0, e)) + 2.5 * vn(p * (1.0 / 75.0), 404u) * octW(75.0, F);
+    var lag = -t.t9.z * (0.25 + 0.75 * sstep(-60.0, -520.0, e)) + 1.2 * vn(p * (1.0 / 75.0), 404u) * octW(75.0, F);
+    // a deeper blue channel meandering through the middle of the lagoon
+    lag -= 13.0 * sstep(0.07, 0.0, abs(vn(p * (1.0 / 1100.0), 428u))) * sstep(-150.0, -400.0, e);
     let kc = 170.0;
     let kg = floor(p / kc);
     var kn = 0.0;
@@ -494,7 +496,8 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
       let k = 1.0 - dc;
       let rq = p * (1.0 / 160.0) + 0.3 * vec2f(vn(p * (1.0 / 400.0), 420u), vn(p * (1.0 / 400.0) + vec2f(5.0, 3.0), 421u));
       let core = t.t9.w * pow(k, 1.6) * (0.75 + 0.5 * rfbm(rq, 4, 422u, 160.0)) - 8.0;
-      ha = max(ha, core);
+      // a beach shelf all round: 0-6 m of the cone squeezed into 0-2.1 m (monotonic: slope 1 - 3.9 x 0.25 > 0)
+      ha = max(ha, core - 3.9 * sstep(0.0, 6.0, core));
     }
     h = mix(h, ha, t.t9.x);
   }
