@@ -160,18 +160,29 @@ fn realmWeights(p0: vec2f) -> RWt {
   }
   var r: RWt;
   r.id = vec4i(-1); r.w = vec4f(0.0); r.near = near;
-  var sum = 0.0;
+  // every realm in the band sums its sites' weights; where more than four meet, the four largest stay (realms.js)
+  var ui: array<i32, 9>;
+  var uw: array<f32, 9>;
+  var n = 0;
   for (var q = 0; q < 9; q++) {
     let e = (sd[q] - dmin) / BAND;
     if (e >= 1.0) { continue; }
     let a = 1.0 - e; let w = a * a * a * (a * (a * 6.0 - 15.0) + 10.0); // smootherstep (realms.js)
     let id = si[q];
     var s = 0;
-    while (s < 4 && r.id[s] != id && r.id[s] != -1) { s++; }
-    if (s == 4) { continue; }
-    r.id[s] = id; r.w[s] += w; sum += w;
+    while (s < n && ui[s] != id) { s++; }
+    if (s == n) { ui[n] = id; uw[n] = 0.0; n++; }
+    uw[s] += w;
   }
-  r.w /= sum;
+  while (n > 4) {
+    var m = 0;
+    for (var s = 1; s < n; s++) { if (uw[s] <= uw[m]) { m = s; } }
+    for (var s = m; s < n - 1; s++) { ui[s] = ui[s + 1]; uw[s] = uw[s + 1]; }
+    n--;
+  }
+  var sum = 0.0;
+  for (var s = 0; s < n; s++) { sum += uw[s]; }
+  for (var s = 0; s < n; s++) { r.id[s] = ui[s]; r.w[s] = uw[s] / sum; }
   return r;
 }
 
