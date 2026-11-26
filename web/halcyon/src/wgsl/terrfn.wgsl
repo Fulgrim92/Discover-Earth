@@ -526,7 +526,7 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
   }
 
   // Alpine Crown (T11: weight, tower height m, glacier weight, 0): granite towers stand on the high ground (Dolomites,
-  // Torres), and hanging glaciers fill the cirques above ~750 m: an ice surface 30 m above a smoothed copy of the land.
+  // Torres), and hanging glaciers fill the cirques above ~500 m: an ice surface 30 m above a smoothed copy of the land.
   if (t.t11.x > 0.001) {
     let F = footprint();
     let tc = 150.0;
@@ -554,13 +554,21 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
       }
     }
     h += t.t11.x * hiG * best;
+    // aretes and couloirs: ridged noise on the high ground, so the peaks are faceted rock ribs and gullies, not
+    // smooth cones
+    let hiA = sstep(150.0, 600.0, h) * t.t11.x;
+    if (hiA > 0.001) {
+      let r1 = 1.0 - abs(vn(p * (1.0 / 320.0), 438u));
+      let r2 = 1.0 - abs(vn(p * (1.0 / 115.0) + vec2f(3.1, 7.7), 439u));
+      h += hiA * (150.0 * (r1 * r1 - 0.45) + 45.0 * (r2 * r2 - 0.45) * octW(115.0, F));
+    }
     if (t.t11.z > 0.001) {
       let freq = t.t0.x;
       let wq = p * (freq * 0.5);
       let qf = (p + t.t0.w * vec2f(vn(wq, 11u), vn(wq + vec2f(5.2, 1.3), 12u))) * freq;
       let hl = mix(efbm(qf, 3, t.t1.y, 20u, 1.0 / freq) * 0.75 + 0.5, 0.32, t.t1.x);
       let sm = pow(max(clamp(hl, 0.0, 1.0), 1e-6), t.t1.w) * t.t0.y + t.t0.z;
-      let gw = sstep(680.0, 820.0, sm + 60.0 * vn(p * (1.0 / 500.0), 436u)) * t.t11.z * t.t11.x;
+      let gw = sstep(430.0, 560.0, sm + 60.0 * vn(p * (1.0 / 500.0), 436u)) * t.t11.z * t.t11.x;
       let iceS = sm + 30.0 + 8.0 * vn(p * (1.0 / 260.0), 437u);
       let cover = gw * sstep(-0.3, 0.6, iceS - h);
       h = mix(h, max(h, iceS), gw);

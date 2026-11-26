@@ -1203,32 +1203,41 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var mead = M0v.rgb * (0.85 + 0.2 * nL + 0.15 * gd.x);
     mead = mix(mead, mead * vec3f(1.2, 1.15, 0.8), sstep(0.2, 0.7, nM) * 0.35);
     // forest: dense dark conifer clumps with gaps, a few golden larch
-    let fz = sstep(40.0, 120.0, hz) * sstep(720.0, 560.0, hz) * sstep(0.85, 0.6, slope);
+    let fz = sstep(40.0, 120.0, hz) * sstep(440.0, 330.0, hz) * sstep(0.3, 0.2, slope); // (slope = 1 - n.y: 0.2 is ~37 deg)
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
     if (wtr > 0.0 && fz > 0.01) {
       let cl = vn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * vn(p.xz * (1.0 / 5.0), 484u) * bl(5.0, fp);
       forest = mix(vec3f(0.06, 0.09, 0.04), vec3f(0.025, 0.04, 0.02), sstep(-0.5, 0.6, cl) * wtr);
-      forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.6, 0.95, vn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.5 * wtr); // larch
+      forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, vn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
-    let fd = fz * sstep(-0.35, 0.1, nM + 0.4 * nL);
+    let fd = fz * sstep(-0.75, -0.3, nM + 0.4 * nL); // a continuous dark belt with a few clearings
     var ac = mix(mead, forest, fd);
-    // granite: pale grey with an orange cast, vertical joints and dark water streaks
+    // granite: grey with a faint warm cast and dark water streaks down the fall line
     var gr = M1v.rgb * (0.8 + 0.25 * nM + 0.15 * gd.x) * rd.x;
-    gr = mix(gr, gr * vec3f(1.15, 1.0, 0.85), sstep(0.0, 0.7, nL) * 0.5);
-    let jt = vn(vec2f(u * (1.0 / 3.5), h * (1.0 / 40.0)), 482u);
-    gr *= 1.0 - 0.35 * (1.0 - sstep(0.0, 0.08, abs(jt) - 0.03)) * bl(3.5, fp);
+    gr = mix(gr, gr * vec3f(1.12, 1.0, 0.88), sstep(0.0, 0.7, nL) * 0.25);
+    // (no joint lines: on a heightfield they read as contour rings)
     gr = mix(gr, gr * 0.5, sstep(0.25, 0.6, vn(vec2f(u * 0.15, h * 0.012), 483u)) * sstep(0.6, 0.8, slope) * 0.6);
-    let rockA = max(rockW * (1.0 - fd), sstep(0.65, 0.85, slope + 0.1 * nM) * mix(0.7, 1.0, sstep(300.0, 700.0, hz)));
+    let rockA = max(rockW * (1.0 - fd), sstep(0.2, 0.32, slope + 0.06 * nM));
     ac = mix(ac, gr, rockA);
     // scree fans and moraine at the foot of the walls
-    let scr = sstep(0.18, 0.3, slope) * sstep(0.5, 0.38, slope) * sstep(500.0, 750.0, hz) * sstep(-0.1, 0.3, conc + 0.2 * nS);
+    let scr = sstep(0.07, 0.12, slope) * sstep(0.2, 0.15, slope) * sstep(280.0, 420.0, hz) * sstep(-0.1, 0.3, conc + 0.2 * nS);
     ac = mix(ac, M1v.rgb * 1.15 * (0.85 + 0.3 * gd.x), scr * 0.8);
     // snow on the gentle high ground; glacier ice (the terrain's hanging glaciers)
-    let snow = sstep(M2v.w - 120.0, M2v.w + 80.0, hz + 120.0 * conc) * sstep(0.95, 0.7, slope);
-    ac = mix(ac, M2v.rgb * (0.88 + 0.1 * nS), snow);
+    // snow: white above the line, reaching down the gullies with a ragged edge; rock ribs show through on the
+    // steep faces
+    let snowE = hz + 150.0 * conc + 30.0 * nS;
+    let snow = sstep(M2v.w - 60.0, M2v.w + 40.0, snowE) * sstep(0.6, 0.45, slope + 0.08 * nM - 0.15 * (rd.x - 1.0));
+    ac = mix(ac, M2v.rgb * (0.9 + 0.08 * nS), snow);
+    // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;
-    ac = mix(ac, mix(vec3f(0.62, 0.74, 0.82), M2v.rgb * 0.92, sstep(0.0, 0.6, nM + 0.3 * nS)), gl);
+    var ice = mix(vec3f(0.62, 0.72, 0.8), M2v.rgb * 0.9, sstep(0.0, 0.6, nM + 0.3 * nS));
+    let wcv = bl(9.0, fp);
+    if (wcv > 0.0 && gl > 0.01) {
+      let cv = vn(vec2f(u * (1.0 / 60.0), dot(p.xz, down) * (1.0 / 9.0)), 485u);
+      ice = mix(ice, vec3f(0.16, 0.26, 0.36), (1.0 - sstep(0.02, 0.07, abs(cv))) * wcv * 0.8);
+    }
+    ac = mix(ac, ice, gl);
     // lake shores: grey gravel just around the water
     let shoreA = sstep(4.0, 1.0, h + 1.5 * nS);
     ac = mix(ac, M3v.rgb * (0.8 + 0.3 * gd.x), shoreA);
