@@ -527,7 +527,7 @@ function sec35() {
       hl = hl * (1 - T[4]) + 0.32 * T[4];
       hl = hl < 0 ? 0 : hl > 1 ? 1 : hl;
       const sm = Math.pow(Math.max(hl, 1e-6), T[7]) * T[1] + T[2];
-      const gw = (SX[2] = sm + 60 * (NI[0] = px * (1 / 500), NI[1] = py * (1 / 500), vnoised(436), N3[0]), SX[0] = 800, SX[1] = 950, sstepA(), SX[3]) * T[46] * T[44];
+      const gw = (SX[2] = sm + 60 * (NI[0] = px * (1 / 500), NI[1] = py * (1 / 500), vnoised(436), N3[0]), SX[0] = 680, SX[1] = 820, sstepA(), SX[3]) * T[46] * T[44];
       const iceS = sm + 30 + 8 * (NI[0] = px * (1 / 260), NI[1] = py * (1 / 260), vnoised(437), N3[0]);
       h = h * (1 - gw) + Math.max(h, iceS) * gw;
     }
