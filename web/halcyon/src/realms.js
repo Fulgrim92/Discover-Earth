@@ -434,6 +434,7 @@ export const W_ID = new Int32Array(4);
 export const W_W = new Float64Array(4);
 export const W_NEAR = new Float64Array(4); // x, z, realm, dmin
 const SD = new Float64Array(9), SX = new Float64Array(9), SZ = new Float64Array(9), SI = new Int32Array(9);
+const UI = new Int32Array(9), UW = new Float64Array(9); // realmWeightsA: distinct realms in the band, their weights
 
 function site(i, j, k) {
   if (i >= -CUR_R && i <= CUR_R && j >= -CUR_R && j <= CUR_R) {
@@ -489,20 +490,31 @@ export function realmWeightsA() {
       if (d < dmin) { dmin = d; kmin = k; }
     }
   }
-  W_ID[0] = -1; W_ID[1] = -1; W_ID[2] = -1; W_ID[3] = -1;
-  W_W[0] = 0; W_W[1] = 0; W_W[2] = 0; W_W[3] = 0;
-  let sum = 0;
+  // every realm in the band sums its sites' weights; where more than four realms meet, the four largest stay (the
+  // one dropped is the smallest, so a swap at equal weights changes nothing: no seam; first-come slots would drop a
+  // large weight whenever a fifth realm entered the band earlier in the site order)
+  let n = 0;
   for (let k = 0; k < 9; k++) {
     const e = (SD[k] - dmin) / BAND;
     if (e >= 1) continue;
     const a = 1 - e, w = a * a * a * (a * (a * 6 - 15) + 10); // smootherstep: no kink, no threshold
     const id = SI[k];
     let s = 0;
-    while (s < 4 && W_ID[s] !== id && W_ID[s] !== -1) s++;
-    if (s === 4) continue;
-    W_ID[s] = id; W_W[s] += w; sum += w;
+    while (s < n && UI[s] !== id) s++;
+    if (s === n) { UI[n] = id; UW[n] = 0; n++; }
+    UW[s] += w;
   }
-  for (let s = 0; s < 4; s++) W_W[s] /= sum;
+  while (n > 4) {
+    let m = 0;
+    for (let s = 1; s < n; s++) if (UW[s] <= UW[m]) m = s;
+    for (let s = m; s < n - 1; s++) { UI[s] = UI[s + 1]; UW[s] = UW[s + 1]; }
+    n--;
+  }
+  let sum = 0;
+  for (let s = 0; s < n; s++) sum += UW[s];
+  for (let s = 0; s < 4; s++) {
+    if (s < n) { W_ID[s] = UI[s]; W_W[s] = UW[s] / sum; } else { W_ID[s] = -1; W_W[s] = 0; }
+  }
   W_NEAR[0] = SX[kmin]; W_NEAR[1] = SZ[kmin]; W_NEAR[2] = SI[kmin]; W_NEAR[3] = dmin;
 }
 
