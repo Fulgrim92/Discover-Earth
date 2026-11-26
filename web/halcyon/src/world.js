@@ -527,7 +527,11 @@ function sec35() {
     if (hiA > 0.001) {
       const r1 = 1 - Math.abs((NI[0] = px * (1 / 320), NI[1] = py * (1 / 320), vnoised(438), N3[0]));
       const r2 = 1 - Math.abs((NI[0] = px * (1 / 115) + 3.1, NI[1] = py * (1 / 115) + 7.7, vnoised(439), N3[0]));
-      h += hiA * (150 * (r1 * r1 - 0.45) + 45 * (r2 * r2 - 0.45) * (F > 0 ? (SX[2] = 115, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1));
+      const r3 = 1 - Math.abs((NI[0] = px * (1 / 45) + 8.3, NI[1] = py * (1 / 45) + 1.9, vnoised(445), N3[0]));
+      const r4 = 1 - Math.abs((NI[0] = px * (1 / 18) + 2.6, NI[1] = py * (1 / 18) + 4.4, vnoised(446), N3[0]));
+      h += hiA * (150 * (r1 * r1 - 0.45) + 45 * (r2 * r2 - 0.45) * (F > 0 ? (SX[2] = 115, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1) +
+        16 * (r3 * r3 - 0.45) * (F > 0 ? (SX[2] = 45, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1) +
+        5 * (r4 * r4 - 0.45) * (F > 0 ? (SX[2] = 18, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1));
     }
     if (T[46] > 0.001) {
       const qfx = GQ[0], qfy = GQ[1], freq = GQ[2];

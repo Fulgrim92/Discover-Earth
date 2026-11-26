@@ -563,7 +563,10 @@ fn terrainEval(p: vec2f, t: TP, masks: bool) -> TerrOut {
     if (hiA > 0.001) {
       let r1 = 1.0 - abs(vn(p * (1.0 / 320.0), 438u));
       let r2 = 1.0 - abs(vn(p * (1.0 / 115.0) + vec2f(3.1, 7.7), 439u));
-      h += hiA * (150.0 * (r1 * r1 - 0.45) + 45.0 * (r2 * r2 - 0.45) * octW(115.0, F));
+      let r3 = 1.0 - abs(vn(p * (1.0 / 45.0) + vec2f(8.3, 1.9), 445u));
+      let r4 = 1.0 - abs(vn(p * (1.0 / 18.0) + vec2f(2.6, 4.4), 446u));
+      h += hiA * (150.0 * (r1 * r1 - 0.45) + 45.0 * (r2 * r2 - 0.45) * octW(115.0, F)
+        + 16.0 * (r3 * r3 - 0.45) * octW(45.0, F) + 5.0 * (r4 * r4 - 0.45) * octW(18.0, F));
     }
     if (t.t11.z > 0.001) {
       let freq = t.t0.x;
