@@ -553,7 +553,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // beds, softer cracks), shared by the generic rock blend here and the walls below
   let stoneOnly = M4v.z > 0.99;
   if ((rockMask > 0.02 || mB.z > 0.1 || stoneOnly) && !isOff(OFF_TDETAIL)) {
-    if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); } else { rd = rockDetail(p, fp, 1.0, 1.0); }
+    if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); }
+    // Slot Canyons: sandstone weathers along its beds, so the detail is squashed vertically (flowing horizontal
+    // ledges and grooves, not the vertical drips an isotropic detail makes on a heightfield wall)
+    else if (M7v.y > 0.5) {
+      rd = rockDetail(p * vec3f(0.45, 2.5, 0.45), fp, 1.0, 0.8);
+      rd = vec4f(rd.x, rd.yzw * vec3f(0.3, 1.75, 0.3)); // chain rule of the squash (softened)
+    }
+    else { rd = rockDetail(p, fp, 1.0, 1.0); }
   }
   let rH = 0.5 + 0.3 * nM + 0.4 * (rd.x - 1.0) + 0.15 * nS;
   let gH = 0.5 + 0.15 * gd.x;
