@@ -1208,8 +1208,16 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // meadow
     var mead = M0v.rgb * (0.85 + 0.2 * nL + 0.15 * gd.x);
     mead = mix(mead, mead * vec3f(1.2, 1.15, 0.8), sstep(0.2, 0.7, nM) * 0.35);
+    mead = mix(mead, mead * vec3f(1.35, 1.15, 0.65), sstep(0.1, 0.6, nL + 0.5 * nS) * 0.45); // dry, flowering patches
+    mead = mix(mead, mead * 0.72, sstep(0.15, 0.5, conc) * 0.5);                         // damp hollows
+    let wb = bl(2.5, fp);
+    if (wb > 0.0) { // scattered boulders
+      let bd = sstep(0.7, 0.8, vn(rotq(p.xz * (1.0 / 2.5)), 487u) + 0.15 * nS);
+      mead = mix(mead, M1v.rgb * (1.05 + 0.2 * gd.x), bd * wb * 0.85);
+    }
     // forest: dense dark conifer clumps with gaps, a few golden larch
-    let fz = sstep(40.0, 120.0, hz) * sstep(440.0, 330.0, hz) * sstep(0.3, 0.2, slope); // (slope = 1 - n.y: 0.2 is ~37 deg)
+    // (slope = 1 - n.y: 0.2 is ~37 deg, 0.5 is 60 deg); a ragged tree line around 500 m
+    let fz = sstep(20.0, 80.0, hz) * sstep(560.0, 430.0, hz + 50.0 * nS) * sstep(0.46, 0.34, slope + 0.05 * nS);
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
     if (wtr > 0.0 && fz > 0.01) {
@@ -1218,22 +1226,47 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, vn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
     let fd = fz * sstep(-0.75, -0.3, nM + 0.4 * nL); // a continuous dark belt with a few clearings
+    // a bumpy canopy: crowns catch light on their sun side (a normal, so it reads at distance too)
+    let wcn = bl(7.0, fp);
+    if (wcn > 0.0 && fd > 0.01) { let cn = vnoised(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
     var ac = mix(mead, forest, fd);
     // granite: grey with a faint warm cast and dark water streaks down the fall line
-    var gr = M1v.rgb * (0.8 + 0.25 * nM + 0.15 * gd.x) * rd.x;
+    var gr = M1v.rgb * (0.8 + 0.2 * nM + 0.15 * gd.x) * mix(1.0, rd.x, 0.6);
     gr = mix(gr, gr * vec3f(1.12, 1.0, 0.88), sstep(0.0, 0.7, nL) * 0.25);
-    // (no joint lines: on a heightfield they read as contour rings)
-    gr = mix(gr, gr * 0.5, sstep(0.25, 0.6, vn(vec2f(u * 0.15, h * 0.012), 483u)) * sstep(0.6, 0.8, slope) * 0.6);
-    let rockA = max(rockW * (1.0 - fd), sstep(0.2, 0.32, slope + 0.06 * nM));
+    // blocky jointing: two crossing near-vertical fracture sets and a set of ledges, each the zero sheet of a
+    // stretched noise in a rotated 3D domain (granite has no bedding: no isolines)
+    let wj = bl(5.0, fp);
+    if (wj > 0.0 && slope > 0.15) {
+      let q1 = vec3f(0.8 * p.x - 0.6 * p.z, p.y, 0.6 * p.x + 0.8 * p.z);
+      let j1 = abs(vn3d(q1 * vec3f(1.0 / 7.0, 1.0 / 35.0, 1.0 / 35.0)).x);
+      let j2 = abs(vn3d(vec3f(q1.z, p.y, -q1.x) * vec3f(1.0 / 9.0, 1.0 / 35.0, 1.0 / 35.0) + vec3f(13.0, 0.0, 5.0)).x);
+      let j3 = abs(vn3d(p * vec3f(1.0 / 40.0, 1.0 / 6.0, 1.0 / 40.0) + vec3f(0.0, 7.0, 0.0)).x);
+      let crack = max(1.0 - sstep(0.0, 0.045, j1), 1.0 - sstep(0.0, 0.045, j2));
+      let ledge = 1.0 - sstep(0.0, 0.1, j3);
+      gr *= 1.0 - (0.5 * crack + 0.3 * ledge) * wj * sstep(0.15, 0.3, slope);
+    }
+    gr *= mix(1.0, 0.5, sstep(0.0, 0.35, conc)); // gullies and couloirs in shadow
+    let rockA = max(rockW * (1.0 - fd), sstep(0.38, 0.5, slope + 0.06 * nM));
     ac = mix(ac, gr, rockA);
+    // ribs and runnels down the faces at 10-40 m (a normal: reads where the mesh is too coarse for them)
+    let wrb = bl(24.0, fp);
+    if (wrb > 0.0 && rockA > 0.01) {
+      let rn = vnoised(rotq(p.xz * (1.0 / 24.0)) + vec2f(0.0, p.y * (1.0 / 60.0)), 447u);
+      let rn2 = vnoised(p.xz * (1.0 / 10.0) + vec2f(p.y * (1.0 / 30.0), 0.0), 448u);
+      dg += (vec3f(rn.y, 0.0, rn.z) * 0.6 + vec3f(rn2.y, 0.0, rn2.z) * 0.25 * bl(10.0, fp)) * rockA * wrb * wAlp;
+    }
     // scree fans and moraine at the foot of the walls
-    let scr = sstep(0.07, 0.12, slope) * sstep(0.2, 0.15, slope) * sstep(280.0, 420.0, hz) * sstep(-0.1, 0.3, conc + 0.2 * nS);
-    ac = mix(ac, M1v.rgb * 1.15 * (0.85 + 0.3 * gd.x), scr * 0.8);
+    let scr = sstep(0.08, 0.14, slope) * sstep(0.36, 0.28, slope) * sstep(250.0, 380.0, hz) * sstep(-0.1, 0.3, conc + 0.2 * nS);
+    ac = mix(ac, M1v.rgb * 1.4 * (0.85 + 0.3 * gd.x), scr * 0.85); // pale grey scree fans under the walls
     // snow on the gentle high ground; glacier ice (the terrain's hanging glaciers)
     // snow: white above the line, reaching down the gullies with a ragged edge; rock ribs show through on the
     // steep faces
-    let snowE = hz + 150.0 * conc + 30.0 * nS;
-    let snow = sstep(M2v.w - 60.0, M2v.w + 40.0, snowE) * sstep(0.6, 0.45, slope + 0.08 * nM - 0.15 * (rd.x - 1.0));
+    let wsn = bl(20.0, fp);
+    var sR = 0.0; // ragged edge: snow holds in hollows and on ledges at 5-20 m
+    if (wsn > 0.0) { sR = (vn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * vn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp)) * wsn; }
+    let snowE = hz + 260.0 * conc + 40.0 * nS + 60.0 * sR;
+    let snow = sstep(M2v.w - 40.0, M2v.w + 20.0, snowE)
+      * sstep(0.7, 0.6, slope + 0.08 * nM + 0.08 * sR - 0.15 * (rd.x - 1.0) - 0.4 * max(conc, 0.0) - 0.1 * sstep(550.0, 800.0, hz));
     ac = mix(ac, M2v.rgb * (0.9 + 0.08 * nS), snow);
     // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;
