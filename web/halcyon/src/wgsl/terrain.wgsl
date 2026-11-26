@@ -1132,23 +1132,29 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   if (wAtoll > 0.01) {
     gCost += 6.0;
     let sand = M3v.rgb * (0.92 + 0.1 * gd.x + 0.06 * nM);
-    // sand ripples and a faint grain close up
+    // (sand ripples and caustics on the lagoon floor are drawn through the water: composite.wgsl)
     var at = sand;
-    // reef: the shallow hard ground (reef flat, patch reef tops) between ~-3 m and the surface, mottled at 2-20 m
+    // coral heads on the lagoon floor: dark blotches 3-15 m across
+    let chd = sstep(0.42, 0.7, vn(rotq(p.xz * (1.0 / 9.0)), 490u) + 0.3 * nS) * sstep(-1.0, -2.0, h) * sstep(-20.0, -8.0, h);
+    at = mix(at, vec3f(0.2, 0.15, 0.11) * (0.8 + 0.4 * gd.x), chd * 0.85);
+    // reef: the shallow hard ground (reef flat, patch reef tops) between ~-3 m and the surface, mottled ochre-brown
+    // at 2-20 m (the water over it turns it turquoise)
     let reefZ = sstep(-3.2, -1.4, h) * sstep(0.4, -0.2, h);
     let cm = 0.6 * nM + 0.5 * nS + 0.4 * gd.x;
-    var coral = mix(vec3f(0.36, 0.27, 0.2), vec3f(0.34, 0.27, 0.25), sstep(-0.3, 0.4, nL + 0.5 * nS)); // ochre .. dull mauve
-    coral = mix(coral, vec3f(0.2, 0.24, 0.13), sstep(0.2, 0.7, cm) * 0.6); // olive turf algae
-    coral = mix(coral, sand * 0.9, sstep(-0.1, -0.6, cm) * 0.7); // sand channels through the flat
+    var coral = mix(vec3f(0.5, 0.36, 0.2), vec3f(0.3, 0.2, 0.13), sstep(-0.3, 0.4, nL + 0.5 * nS)); // ochre .. brown
+    coral = mix(coral, vec3f(0.22, 0.26, 0.13), sstep(0.3, 0.8, cm) * 0.4); // olive turf algae
+    coral = mix(coral, sand * 0.95, sstep(-0.2, -0.7, cm) * 0.5); // sand channels through the flat
     let rz = reefZ * sstep(-0.35, 0.15, cm + 0.3 * sstep(-1.0, -0.5, h));
     at = mix(at, coral * (0.8 + 0.3 * gd.x), rz);
     // the drop-off: below ~6 m outside the lagoon sand gives way to darker coral slope
     let deep = sstep(-6.0, -22.0, h) * sstep(0.04, 0.12, slope);
     at = mix(at, vec3f(0.16, 0.15, 0.14) * (0.8 + 0.4 * gd.x), deep * 0.8);
-    // land: beach sand up to ~1.5 m, then low scrub and palms on the motus; the core is jungle with dark gullies
+    // land: beach sand up to ~1.5 m, a light coconut fringe along the shore, darker forest up the core's ridges
     let land = sstep(1.0, 2.2, h + 0.6 * nS);
     var veg = M0v.rgb * (0.75 + 0.3 * nM + 0.25 * gd.x);
     veg = mix(veg, veg * vec3f(1.25, 1.2, 0.75), sstep(0.3, 0.8, nL) * 0.4); // sun-yellowed palms
+    veg = mix(veg, vec3f(0.36, 0.42, 0.14) * (0.85 + 0.3 * nM), sstep(7.0, 2.5, h) * 0.7); // coconut fringe
+    veg *= mix(1.0, 0.55, sstep(8.0, 60.0, h));                                // dense dark forest higher up
     veg = mix(veg, veg * 0.6, sstep(0.0, 0.25, conc) * 0.7);              // dark gullies
     at = mix(at, veg, land * (1.0 - rockW));
     at = mix(at, M1v.rgb * (0.75 + 0.3 * nM) * rd.x, rockW * sstep(5.0, 15.0, h)); // basalt crags on the core
