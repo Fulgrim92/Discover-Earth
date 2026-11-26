@@ -1190,10 +1190,13 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let bm = sin(bw * (6.2832 / 2.6) + 0.8 * wN) * bl(2.6, fp);
     // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
     let gold = vec3f(0.84, 0.6, 0.36);
-    let rv = vec3f(0.4, 0.16, 0.19);
+    let rv = vec3f(0.46, 0.19, 0.25);
     var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
     ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
-    ss *= (0.93 + 0.12 * bf + 0.07 * bm + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    // (bed contrast fades within a few metres of the eye: there the wall's 0.5 m mesh facets sit at different depths
+    // and perspective shifts each facet's lines into stair steps)
+    let nearF = sstep(4.0, 16.0, dist);
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
@@ -1216,7 +1219,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
     let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
     let hd = -sg / max(length(sg), 1e-6);
-    let wny = 0.12 - 0.9 * (lean + grv);
+    // (and it rounds into the floor at the base, so the floor's sawtooth edge meets a wall lit like the floor)
+    let wny = 0.12 - 0.9 * (lean + grv * nearF) + 1.6 * sstep(0.78, 0.97, fr);
     gWallD = rimD;
     gWallN = vec4f(normalize(vec3f(hd.x, wny, hd.y)), wallW * wCanyon);
     gWallL = max(gWallN.w, slot * sstep(6.0, 12.0, rimD));
@@ -1225,19 +1229,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // slickrock: cream with a pale orange cast in broad patches; cross-bed sets in two directions, the boundary
     // between sets truncating the lines; cracks, potholes, sand pockets and juniper
     let top = sstep(0.36, 0.18, slope) * (1.0 - wallW);
-    let setS = sstep(-0.08, 0.08, vn(p.xz * (1.0 / 55.0), 496u));
-    // (fixed directions per set, bent by a warp: a direction that varied in space would multiply by the world
-    // coordinate and wind the phase into fine fingerprint rings)
-    let xw = 5.0 * vn(p.xz * (1.0 / 25.0), 498u) + 9.0 * vn(p.xz * (1.0 / 160.0), 497u);
-    let xqA = dot(p.xz, vec2f(0.83, 0.56)) + xw;
-    let xqB = dot(p.xz, vec2f(-0.6, 0.8)) + xw;
-    // the bed sets show as alternating cream and orange bands a few metres wide (The Wave, Coyote Buttes)
-    let xph = 1.5 * vn(p.xz * (1.0 / 60.0), 603u);
-    let xB = sstep(-0.3, 0.6, mix(sin(xqA * (6.2832 / 12.0) + xph), sin(xqB * (6.2832 / 9.0) + xph), setS)) * bl(12.0, fp);
+    // cross-bed sets (Coyote Buttes): each set's laminae dip one way, so on the rock they are the contours of the
+    // height plus that dip: lines that wrap round the domes, a few metres to tens of metres apart, soft, and worn away
+    // in places. Two sets with their own dips meet at a wavy boundary that truncates the lines. (Each set's band is
+    // made on its own and the bands are blended: blending the dips would pack hundreds of lines into the boundary.)
+    let setS = sstep(-0.12, 0.12, vn(p.xz * (1.0 / 110.0), 496u));
+    let xw = 1.0 * vn(p.xz * (1.0 / 40.0), 498u) + 2.0 * vn(p.xz * (1.0 / 160.0), 497u);
+    let lamA = h + dot(p.xz, vec2f(0.83, 0.56)) * 0.09 + xw;
+    let lamB = h + dot(p.xz, vec2f(-0.6, 0.8)) * 0.12 + xw;
+    let xB = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 3.6)), sin(lamB * (6.2832 / 2.9)), setS);
+    let xb = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 0.9)), sin(lamB * (6.2832 / 0.8)), setS);
+    let crust = sstep(0.1, 0.7, vn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM);
+    let wear = sstep(-0.3, 0.4, vn(p.xz * (1.0 / 70.0), 604u)) * (1.0 - 0.7 * crust);
     let orng = sstep(-0.3, 0.7, vn(p.xz * (1.0 / 140.0), 475u));
-    var sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.75), clamp(0.1 + 0.55 * orng + 0.4 * xB * mix(0.4, 1.0, orng), 0.0, 1.0));
+    var sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.7),
+      clamp(0.12 + 0.5 * orng + wear * (0.42 * xB * bl(30.0, fp) + 0.12 * xb * bl(8.0, fp)) - 0.14, 0.0, 1.0));
     sr *= 0.95 + 0.1 * gd.x + 0.08 * nM;
-    sr = mix(sr, sr * vec3f(0.7, 0.62, 0.58), sstep(0.1, 0.7, vn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM) * 0.6); // weathered grey-brown crust
+    sr = mix(sr, sr * vec3f(0.74, 0.66, 0.62), crust * 0.55); // weathered grey-brown crust
     let crk = (sstep(0.05, 0.0, abs(vn(p.xz * (1.0 / 18.0), 499u))) * bl(4.0, fp) +
       0.6 * sstep(0.04, 0.0, abs(vn(rotq(p.xz * (1.0 / 6.0)), 477u))) * bl(1.5, fp)) * sstep(-0.2, 0.3, nM);
     sr *= 1.0 - 0.4 * min(crk, 1.0);
@@ -1246,12 +1254,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
-    // slot floors: soft sand
-    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8, 0.99, fr), sstep(0.2, 0.06, slope)));
-    // juniper and sage: scattered dark dots, more in the sand pockets
-    let jun = sstep(0.7, 0.78, vn(rotq(p.xz * (1.0 / 9.0)) + 7.1, 476u) + 0.25 * sandP + 0.1 * nM) * top * (1.0 - slot) *
-      sstep(-0.5, 0.1, vn(p.xz * (1.0 / 200.0), 474u)) * bl(5.0, fp);
-    cc = mix(cc, vec3f(0.07, 0.09, 0.05), min(jun, 0.95));
+    // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.84 + 0.05 * wN, 0.96, fr), sstep(0.2, 0.06, slope)));
+    // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
+    // side; thicker where sand gathers
+    let jq = p.xz * (1.0 / 11.0);
+    let jc = floor(jq);
+    let ci = i32(jc.x); let cj = i32(jc.y);
+    let jo = vec2f(hf(ci, cj, 605u), hf(ci, cj, 606u)) * 0.7 + 0.15;
+    let jr = (0.1 + 0.11 * hf(ci, cj, 607u)) * 11.0;
+    let jd = length((jq - jc - jo) * 11.0);
+    let jOn = step(hf(ci, cj, 608u), 0.32 * sstep(-0.5, 0.2, vn(p.xz * (1.0 / 200.0), 474u)) + 0.3 * sandP) * top * (1.0 - slot);
+    let Ls = FR.sun.xz / max(length(FR.sun.xz), 1e-3);
+    let jsd = length((jq - jc - jo) * 11.0 + Ls * jr * 0.9);
+    let jSh = sstep(jr * 1.15, jr * 0.6, jsd) * jOn * bl(2.0 * jr, fp);
+    cc *= 1.0 - 0.45 * jSh;
+    let jun = sstep(jr, jr * 0.75, jd) * jOn * bl(2.0 * jr, fp);
+    cc = mix(cc, vec3f(0.035, 0.05, 0.025), jun);
     alb = mix(alb, cc, wCanyon);
     rough = mix(rough, 0.85, wCanyon);
     // deep in a slot the walls glow with light bounced off the sunlit upper walls (warm, strongest mid-depth)
@@ -1452,7 +1471,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // strongest on the wall that faces the sunlit one (its normal points away from the sun)
   if (gBounce.r > 0.0) {
     // (the floor between takes the glow of both walls)
-    let face = mix(1.3, mix(0.2, 1.7, sstep(0.1, -0.6, dot(n.xz, Lh))), sstep(0.3, 0.6, 1.0 - n.y));
+    let face = mix(1.3, mix(0.6, 1.7, sstep(0.1, -0.6, dot(n.xz, Lh))), sstep(0.3, 0.6, 1.0 - n.y));
     col += alb * gBounce * face * (sunC * max(L.y, 0.0) + skyUp * 0.15) * mix(0.6, 1.0, ao);
   }
   // Lumen: the ringed giant and the moons light the dunes from the sky; velvet sheen at grazing angles
