@@ -468,26 +468,30 @@ function sec34() {
   let h = HQ[2];
   if (T[40] > 0.001) {
     const F = FT[0];
+    const dom = (SX[2] = (NI[0] = px * (1 / 70), NI[1] = py * (1 / 70), vnoised(429), N3[0]), SX[0] = -0.25, SX[1] = 0.85, sstepA(), SX[3]);
     const hm = T[43] + 22 * (NI[0] = px * (1 / 300), NI[1] = py * (1 / 300), vnoised(411), N3[0]) +
-      5 * (NI[0] = px * (1 / 60), NI[1] = py * (1 / 60), vnoised(412), N3[0]) * (F > 0 ? (SX[2] = 60, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1);
-    const wqx = px * (1 / 520) + 0.35 * (NI[0] = px * (1 / 900), NI[1] = py * (1 / 900), vnoised(413), N3[0]);
-    const wqy = py * (1 / 520) + 0.35 * (NI[0] = px * (1 / 900) + 3, NI[1] = py * (1 / 900) + 1, vnoised(414), N3[0]);
+      5 * (NI[0] = px * (1 / 60), NI[1] = py * (1 / 60), vnoised(412), N3[0]) * (F > 0 ? (SX[2] = 60, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1) +
+      9 * dom * dom * (F > 0 ? (SX[2] = 70, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1);
+    const mqx = 0.045 * (NI[0] = px * (1 / 85), NI[1] = py * (1 / 85), vnoised(478), N3[0]);
+    const mqy = 0.045 * (NI[0] = px * (1 / 85) + 5, NI[1] = py * (1 / 85) + 3, vnoised(479), N3[0]);
+    const wqx = px * (1 / 520) + 0.35 * (NI[0] = px * (1 / 900), NI[1] = py * (1 / 900), vnoised(413), N3[0]) + mqx;
+    const wqy = py * (1 / 520) + 0.35 * (NI[0] = px * (1 / 900) + 3, NI[1] = py * (1 / 900) + 1, vnoised(414), N3[0]) + mqy;
     NI[0] = wqx; NI[1] = wqy; vnoised(415);
     const d1 = Math.abs(N3[0]) / Math.max(Math.sqrt(N3[1] * N3[1] + N3[2] * N3[2]) * (1 / 520), 1e-5);
-    const amph = (SX[2] = (NI[0] = px * (1 / 700), NI[1] = py * (1 / 700), vnoised(417), N3[0]), SX[0] = 0.5, SX[1] = 0.8, sstepA(), SX[3]);
-    const hw1 = T[41] * (0.35 + 0.4 * (SX[2] = (NI[0] = px * (1 / 300), NI[1] = py * (1 / 300), vnoised(416), N3[0]), SX[0] = -0.3, SX[1] = 0.6, sstepA(), SX[3])) + 55 * amph;
-    const wall = Math.max(6, 6 * F);
+    const hw1 = T[41] * (0.25 + 0.75 * (SX[2] = (NI[0] = px * (1 / 300), NI[1] = py * (1 / 300), vnoised(416), N3[0]), SX[0] = -0.3, SX[1] = 0.6, sstepA(), SX[3]));
+    const wall = Math.max(4, 6 * F);
     const cut1 = (SX[2] = d1, SX[0] = hw1 + wall, SX[1] = hw1, sstepA(), SX[3]);
-    const wq2x = px * (1 / 210) + 0.3 * (NI[0] = px * (1 / 380), NI[1] = py * (1 / 380), vnoised(423), N3[0]);
-    const wq2y = py * (1 / 210) + 0.3 * (NI[0] = px * (1 / 380) + 7, NI[1] = py * (1 / 380) + 2, vnoised(424), N3[0]);
+    const wq2x = px * (1 / 210) + 0.3 * (NI[0] = px * (1 / 380), NI[1] = py * (1 / 380), vnoised(423), N3[0]) + mqx * 2.4;
+    const wq2y = py * (1 / 210) + 0.3 * (NI[0] = px * (1 / 380) + 7, NI[1] = py * (1 / 380) + 2, vnoised(424), N3[0]) + mqy * 2.4;
     NI[0] = wq2x; NI[1] = wq2y; vnoised(425);
     const d2 = Math.abs(N3[0]) / Math.max(Math.sqrt(N3[1] * N3[1] + N3[2] * N3[2]) * (1 / 210), 1e-5);
-    const hw2 = T[41] * 0.3;
+    const hw2 = T[41] * 0.45;
     const cut2 = (SX[2] = d2, SX[0] = hw2 + wall, SX[1] = hw2, sstepA(), SX[3]) *
       (SX[2] = (NI[0] = px * (1 / 450), NI[1] = py * (1 / 450), vnoised(426), N3[0]), SX[0] = 0, SX[1] = 0.35, sstepA(), SX[3]);
-    const dep = T[42] * (0.75 + 0.25 * (NI[0] = px * (1 / 420), NI[1] = py * (1 / 420), vnoised(418), N3[0]));
-    const flo = 1.5 * (NI[0] = px * (1 / 25), NI[1] = py * (1 / 25), vnoised(427), N3[0]) * (F > 0 ? (SX[2] = 25, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1);
-    const ha = hm - Math.max(dep * cut1, dep * 0.55 * cut2) + flo * Math.max(cut1, cut2);
+    const dep = T[42] * (0.85 + 0.3 * (NI[0] = px * (1 / 420), NI[1] = py * (1 / 420), vnoised(418), N3[0]));
+    const cm = Math.max(cut1, cut2);
+    const flo = 0.8 * (NI[0] = px * (1 / 18), NI[1] = py * (1 / 18), vnoised(427), N3[0]) * (F > 0 ? (SX[2] = 18, SX[0] = 1.5 * F, SX[1] = 4 * F, sstepA(), SX[3]) : 1) * cm * cm * cm * cm;
+    const ha = hm - Math.max(dep * cut1, dep * 0.55 * cut2) + flo;
     h = h * (1 - T[40]) + ha * T[40];
   }
   HQ[2] = h;

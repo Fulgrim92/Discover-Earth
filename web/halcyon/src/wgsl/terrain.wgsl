@@ -331,6 +331,9 @@ var<private> gBakeL: i32 = -1;       // >= 0: baking this level's material (terr
 var<private> gForceBake: bool = false; // the second surface of a silhouette pixel: baked path only (a cost cap)
 var<private> gMat: MatS;
 var<private> gPath: u32 = 0u;          // 0 baked, 1 live (dbg=23)
+var<private> gWallN: vec4f = vec4f(0.0); // Slot Canyons: the wall's smooth sculpted normal (xyz) and its weight (w)
+var<private> gWallD: f32 = 0.0;           // Slot Canyons: depth of the wall pixel below the rim (m)
+var<private> gWallL: f32 = 0.0;           // Slot Canyons: weight of the slot's own light (walls and floor)
 var<private> gBounce: vec3f = vec3f(0.0);  // Slot Canyons: light bounced off the sunlit walls into the slot (albedo x this x sun)
 var<private> gCost: f32 = 0.0;         // dbg=24: estimated work in 2D value-noise units (blocks entered x their noise count)
 // (replaced by a stub in the bake module, which writes these textures; the markers survive minification)
@@ -512,13 +515,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var flatN = 0.0; // 1: shade as a level surface (pool water over terraced ground)
   var iceSnow = 0.0; var iceThin = 0.0;
   var rockW = 0.0; var screeW = 0.0; var wet = 0.0;
-  gBounce = vec3f(0.0);
+  gBounce = vec3f(0.0); gWallN = vec4f(0.0); gWallL = 0.0;
   if (!isOff(OFF_TMAT)) {
   // Two paths (a real branch). Baked: the macro material of this clip level, baked with it (fsMatBake), plus one
   // detail set for the scales under the baked texel and the live Lumen light: a fixed cost. Live: the full material
-  // below where two realms blend (the Drift moves those weights every frame), on steep faces (a top-down texel
+  // below where two realms blend (the Drift moves those weights every frame), in the slot canyons (their walls and
+  // floor take their own light, set in the material), on steep faces (a top-down texel
   // spans metres of wall height there: baked, a wall's bands and joints smear into vertical streaks), and when baking.
-  let useBake = gBakeL < 0 && !isOff(OFF_TLIVE) && (gForceBake || (rwm.id[1] < 0 && slope < 0.42));
+  let useBake = gBakeL < 0 && !isOff(OFF_TLIVE) && (gForceBake || (rwm.id[1] < 0 && slope < 0.42 && !(wCanyon > 0.01 && mB.z > 0.02)));
   gPath = select(1u, 0u, useBake);
   if (useBake) {
     let bm = matFetch(l0, e, p.xz);
@@ -554,12 +558,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let stoneOnly = M4v.z > 0.99;
   if ((rockMask > 0.02 || mB.z > 0.1 || stoneOnly) && !isOff(OFF_TDETAIL)) {
     if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); }
-    // Slot Canyons: sandstone weathers along its beds, so the detail is squashed vertically (flowing horizontal
-    // ledges and grooves, not the vertical drips an isotropic detail makes on a heightfield wall)
-    else if (M7v.y > 0.5) {
-      rd = rockDetail(p * vec3f(0.45, 2.5, 0.45), fp, 1.0, 0.8);
-      rd = vec4f(rd.x, rd.yzw * vec3f(0.3, 1.75, 0.3)); // chain rule of the squash (softened)
-    }
+    // Slot Canyons: the sandstone's detail is its own (flowing beds and scallops in the canyon block below)
+    else if (M7v.y > 0.5) { }
     else { rd = rockDetail(p, fp, 1.0, 1.0); }
   }
   let rH = 0.5 + 0.3 * nM + 0.4 * (rd.x - 1.0) + 0.15 * nS;
@@ -1163,40 +1163,101 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     wet = max(wet, sstep(1.2, 0.2, h) * wAtoll * 0.8);
   }
 
-  // ---- Slot Canyons: Navajo sandstone. The walls are banded by wavy cross-beds (orange, salmon, cream, deep red),
-  //      the mesa top is pale slickrock with swirling bands (The Wave), the slot floors are soft orange sand ----
+  // ---- Slot Canyons: Navajo sandstone. Slot walls are smooth flowing scallops with fine beds that follow the
+  //      curves, pale gold at the rim through orange to red-violet in the depths; the mesa is cream slickrock domes
+  //      with cross-bed sets, cracks, potholes, sand pockets and juniper; the slot floors are soft orange sand ----
   if (wCanyon > 0.01) {
-    gCost += 7.0;
-    // cross-bed bands: height plus a slow wave along the wall, so the lines flow like Antelope Canyon's
-    let bw = h + 4.0 * vn(p.xz * (1.0 / 38.0), 470u) + 1.2 * vn(p.xz * (1.0 / 9.0), 471u) * bl(9.0, fp);
-    let b1 = sin(bw * (6.2832 / 2.3)) * bl(2.3, fp);
-    let b2 = sin(bw * (6.2832 / 0.7) + 2.0 * nS) * bl(0.7, fp);
-    var ss = M1v.rgb * (0.9 + 0.12 * b1 + 0.05 * b2 + 0.1 * nM);
-    ss = mix(ss, vec3f(0.72, 0.38, 0.26), sstep(0.2, 0.8, vn(vec2f(u * 0.02, bw * 0.08), 472u)) * 0.5); // salmon beds
-    ss = mix(ss, vec3f(0.5, 0.2, 0.1), sstep(0.55, 0.9, vn(vec2f(u * 0.01, bw * 0.05), 473u)) * 0.35); // deep red
-    // desert varnish: dark streaks down the outer walls from the rim
-    let rimD = M7v.y * (bfx(rwm, T10).w - h); // m below the mesa
-    let varn = sstep(0.1, 0.5, vn(vec2f(u * 0.12, h * 0.01), 474u)) * sstep(0.5, 0.75, slope) * sstep(80.0, 10.0, rimD);
-    ss = mix(ss, ss * vec3f(0.35, 0.3, 0.3), varn * 0.6);
-    // slickrock on the gentler mesa: cream with swirls of orange and red
-    let top = sstep(0.4, 0.2, slope);
-    let sw = sin((h * 1.3 + 9.0 * vn(p.xz * (1.0 / 60.0), 475u)) * 2.2) * bl(3.0, fp);
-    // the swirls come in patches (The Wave is one outcrop, not the whole plateau) and stay soft
-    let swP = sstep(-0.1, 0.45, vn(p.xz * (1.0 / 420.0), 477u));
-    var sr = mix(M2v.rgb * 0.85, M1v.rgb * 1.05, sstep(-0.2, 0.8, sw) * mix(0.15, 0.5, swP));
-    sr *= 0.9 + 0.15 * gd.x + 0.08 * nM;
-    // slot floors: soft sand, with pebbles of desert varnish
-    let slot = mB.z * wCanyon;
+    gCost += 9.0;
+    let T10v = bfx(rwm, T10);
+    // the local mesa surface (terrfn's hm without the dome swell): depth below it drives colour and the lip
+    let hmL = T10v.w + 22.0 * vn(p.xz * (1.0 / 300.0), 411u) + 5.0 * vn(p.xz * (1.0 / 60.0), 412u);
+    let rimD = M7v.y * max(hmL - h, 0.0);
+    // how far down the slot this pixel is (0 rim .. 1 floor), from its own height: the baked slot mask steps from
+    // texel to texel down a wall a few metres across
+    let depL = T10v.z * (0.85 + 0.3 * vn(p.xz * (1.0 / 420.0), 418u));
+    let fr = rimD / max(depL, 1.0);
+    let slot = sstep(0.04, 0.2, fr) * sstep(0.02, 0.1, mB.z) * wCanyon;
+    // the wall is told by the slot mask (terrfn's cut: 0 on the mesa, 1 on the floor), not by the slope, which
+    // swings from texel to texel on a near-vertical heightfield wall
+    let wallW = sstep(0.5, 2.5, rimD) * sstep(0.97, 0.88, fr) * sstep(0.02, 0.1, mB.z) * sstep(0.06, 0.2, slope);
+    // on a wall, xz noise would draw vertical streaks: the wall's own noise runs along it (u) and along the beds
+    dg -= vec3f(gd.y, 0.0, gd.z) * wallW * wCanyon;
+    // (3D: the contour coordinate u turns with the baked gradient, texel by texel, and would print blocks)
+    let wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
+    // beds: height warped by a slow wave along the wall, so the lines flow round the curves
+    let bw = h + 2.5 * vn(p.xz * (1.0 / 30.0), 470u) + 0.6 * vn(p.xz * (1.0 / 14.0), 471u) * bl(14.0, fp);
+    let bf = sstep(0.55, 0.95, sin(bw * (6.2832 / 0.9))) * bl(0.9, fp * 2.0) - 0.15; // fine beds: thin pale lines
+    let bm = sin(bw * (6.2832 / 2.6) + 0.8 * wN) * bl(2.6, fp);
+    // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
+    let gold = vec3f(0.84, 0.6, 0.36);
+    let rv = vec3f(0.4, 0.16, 0.19);
+    var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
+    ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
+    ss *= (0.93 + 0.12 * bf + 0.07 * bm + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
+    // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
+    // does: a + y gradient tips the normal down), with fine grooves along the beds
+    let lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
+    let flute = sin(rimD * (6.2832 / 11.0) + 1.5 * vn(p.xz * (1.0 / 40.0), 482u));
+    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * vn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD));
+    let grv = wallW * (0.12 * cos(bw * (6.2832 / 1.7) + 1.2 * wN) * bl(1.7, fp) + 0.04 * cos(bw * (6.2832 / 0.45)) * bl(0.45, fp * 2.5));
+    dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
+    // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
+    // lean from the scallops (+ lean tips the normal down, under an overhang)
+    // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
+    // turns from texel to texel on a wall a few texels across
+    let mqv = 0.045 * vec2f(vn(p.xz * (1.0 / 85.0), 478u), vn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
+    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(vn(p.xz * (1.0 / 900.0), 413u), vn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
+    let sn1 = vnoised(sq1, 415u);
+    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(vn(p.xz * (1.0 / 380.0), 423u), vn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
+    let sn2 = vnoised(sq2, 425u);
+    let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
+    let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
+    let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
+    let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
+    let hd = -sg / max(length(sg), 1e-6);
+    let wny = 0.12 - 0.9 * (lean + grv);
+    gWallD = rimD;
+    gWallN = vec4f(normalize(vec3f(hd.x, wny, hd.y)), wallW * wCanyon);
+    gWallL = max(gWallN.w, slot * sstep(6.0, 12.0, rimD));
+    // under the lip: no sky, darker
+    ss *= 1.0 - 0.3 * wallW * lipZ;
+    // slickrock: cream with a pale orange cast in broad patches; cross-bed sets in two directions, the boundary
+    // between sets truncating the lines; cracks, potholes, sand pockets and juniper
+    let top = sstep(0.36, 0.18, slope) * (1.0 - wallW);
+    let setS = sstep(-0.08, 0.08, vn(p.xz * (1.0 / 55.0), 496u));
+    // (fixed directions per set, bent by a warp: a direction that varied in space would multiply by the world
+    // coordinate and wind the phase into fine fingerprint rings)
+    let xw = 5.0 * vn(p.xz * (1.0 / 25.0), 498u) + 9.0 * vn(p.xz * (1.0 / 160.0), 497u);
+    let xqA = dot(p.xz, vec2f(0.83, 0.56)) + xw;
+    let xqB = dot(p.xz, vec2f(-0.6, 0.8)) + xw;
+    // the bed sets show as alternating cream and orange bands a few metres wide (The Wave, Coyote Buttes)
+    let xph = 1.5 * vn(p.xz * (1.0 / 60.0), 603u);
+    let xB = sstep(-0.3, 0.6, mix(sin(xqA * (6.2832 / 12.0) + xph), sin(xqB * (6.2832 / 9.0) + xph), setS)) * bl(12.0, fp);
+    let orng = sstep(-0.3, 0.7, vn(p.xz * (1.0 / 140.0), 475u));
+    var sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.75), clamp(0.1 + 0.55 * orng + 0.4 * xB * mix(0.4, 1.0, orng), 0.0, 1.0));
+    sr *= 0.95 + 0.1 * gd.x + 0.08 * nM;
+    sr = mix(sr, sr * vec3f(0.7, 0.62, 0.58), sstep(0.1, 0.7, vn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM) * 0.6); // weathered grey-brown crust
+    let crk = (sstep(0.05, 0.0, abs(vn(p.xz * (1.0 / 18.0), 499u))) * bl(4.0, fp) +
+      0.6 * sstep(0.04, 0.0, abs(vn(rotq(p.xz * (1.0 / 6.0)), 477u))) * bl(1.5, fp)) * sstep(-0.2, 0.3, nM);
+    sr *= 1.0 - 0.4 * min(crk, 1.0);
+    let pot = sstep(0.62, 0.72, vn(rotq(p.xz * (1.0 / 5.0)) + 2.3, 473u)) * sstep(0.0, 0.4, nS) * bl(2.0, fp);
+    sr = mix(sr, M1v.rgb * 0.45, pot * 0.8);
+    let sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
+    sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
-    cc = mix(cc, M3v.rgb * (0.85 + 0.2 * gd.x), slot * sstep(0.3, 0.15, slope));
-    // desert scrub on the mesa: sparse sage dots
-    let sage = sstep(0.55, 0.8, vn(rotq(p.xz * (1.0 / 4.0)), 476u) + 0.2 * nM) * top * (1.0 - slot) * M0v.w * 4.0;
-    cc = mix(cc, M0v.rgb * 0.8, min(sage, 0.8));
+    // slot floors: soft sand
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8, 0.99, fr), sstep(0.2, 0.06, slope)));
+    // juniper and sage: scattered dark dots, more in the sand pockets
+    let jun = sstep(0.7, 0.78, vn(rotq(p.xz * (1.0 / 9.0)) + 7.1, 476u) + 0.25 * sandP + 0.1 * nM) * top * (1.0 - slot) *
+      sstep(-0.5, 0.1, vn(p.xz * (1.0 / 200.0), 474u)) * bl(5.0, fp);
+    cc = mix(cc, vec3f(0.07, 0.09, 0.05), min(jun, 0.95));
     alb = mix(alb, cc, wCanyon);
     rough = mix(rough, 0.85, wCanyon);
     // deep in a slot the walls glow with light bounced off the sunlit upper walls (warm, strongest mid-depth)
-    let deepS = sstep(4.0, 25.0, rimD) * slot;
-    gBounce = M1v.rgb * vec3f(1.3, 0.95, 0.6) * deepS * 0.5;
+    // (weaker in the depths, which see more of the blue slit of sky: that turns the red rock violet)
+    let deepS = sstep(3.0, 12.0, rimD) * mix(0.45, 1.0, sstep(42.0, 20.0, rimD)) * slot;
+    gBounce = vec3f(1.0, 0.72, 0.45) * deepS * 0.4;
   }
 
   // ---- Alpine Crown: belts by altitude and slope. Grey gravel shores on the turquoise lakes, flower meadows,
@@ -1334,6 +1395,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // detail normal: remove the part of the detail gradient along the normal, tilt against it
   var n = normalize(gn - (dg - gn * dot(dg, gn)));
   n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), flatN));
+  if (gWallN.w > 0.0) { n = normalize(mix(n, gWallN.xyz, gWallN.w)); }
   if (dot(n, V) < 0.02) { n = normalize(n + V * (0.02 - dot(n, V))); }
 
   // ---- light ----
@@ -1364,8 +1426,19 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   }
   // occlusion from the baked ring concavity at three scales and the baked sky visibility
   let occ = max(ca, 0.0) * 0.9 + max(cb, 0.0) * 1.6 + max(cc, 0.0) * 2.2;
-  let ao = select(clamp(1.0 - occ, 0.3, 1.0) * clamp(1.0 - max(conc, 0.0) * 0.5, 0.55, 1.0) * mix(0.5, 1.0, vis), 1.0, isOff(OFF_TAO));
+  var ao = select(clamp(1.0 - occ, 0.3, 1.0) * clamp(1.0 - max(conc, 0.0) * 0.5, 0.55, 1.0) * mix(0.5, 1.0, vis), 1.0, isOff(OFF_TAO));
 
+  // Slot Canyons: on a wall every baked per-texel term (shadow, sky visibility, concavity) is one value down a whole
+  // texel column, so it prints vertical stripes; the wall's light follows its depth in the slot instead: the sky
+  // slit closes with depth, the sun reaches only the top of the wall that faces it
+  if (gWallL > 0.0) {
+    let aoW = mix(1.0, 0.3, sstep(0.0, 36.0, gWallD));
+    let sunF = select(1.0, sstep(-0.05, 0.25, dot(gWallN.xz, Lh)), gWallN.w > 0.5 * gWallL);
+    let litD = 9.0 * L.y / max(length(L.xz), 0.05) + 2.0;
+    let shW = sstep(litD + 3.0, litD - 2.0, gWallD) * sunF * select(0.0, 1.0, horizon > 0.0) * cloudShadow(p, L, rw);
+    ao = mix(ao, aoW, gWallL);
+    sh = mix(sh, shW, gWallL);
+  }
   let zen = S2v.rgb * S3v.w;
   let hor = S3v.rgb * S3v.w;
   let skyUp = mix(hor, zen, 0.55) * S6v.x + S7v.rgb * S7v.w;
@@ -1376,7 +1449,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let kd = 1.0 - fr * (1.0 - 0.6 * rough);
   var col = alb * kd * (sunC * max(ndl, 0.0) * sh + amb);
   // Slot Canyons: the sunlit upper walls fill the slot with warm bounced light (the glow of Antelope Canyon)
-  if (gBounce.r > 0.0) { col += alb * gBounce * (sunC * max(L.y, 0.0) + skyUp * 0.15) * mix(0.6, 1.0, ao); }
+  // strongest on the wall that faces the sunlit one (its normal points away from the sun)
+  if (gBounce.r > 0.0) {
+    // (the floor between takes the glow of both walls)
+    let face = mix(1.3, mix(0.2, 1.7, sstep(0.1, -0.6, dot(n.xz, Lh))), sstep(0.3, 0.6, 1.0 - n.y));
+    col += alb * gBounce * face * (sunC * max(L.y, 0.0) + skyUp * 0.15) * mix(0.6, 1.0, ao);
+  }
   // Lumen: the ringed giant and the moons light the dunes from the sky; velvet sheen at grazing angles
   if (sheen > 0.0) {
     let Gd = vec3f(0.553, 0.438, -0.708);
