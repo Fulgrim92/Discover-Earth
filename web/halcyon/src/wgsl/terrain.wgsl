@@ -1190,10 +1190,13 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let bm = sin(bw * (6.2832 / 2.6) + 0.8 * wN) * bl(2.6, fp);
     // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
     let gold = vec3f(0.84, 0.6, 0.36);
-    let rv = vec3f(0.4, 0.16, 0.19);
+    let rv = vec3f(0.46, 0.19, 0.25);
     var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
     ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
-    ss *= (0.93 + 0.12 * bf + 0.07 * bm + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    // (bed contrast fades within a few metres of the eye: there the wall's 0.5 m mesh facets sit at different depths
+    // and perspective shifts each facet's lines into stair steps)
+    let nearF = sstep(4.0, 16.0, dist);
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
@@ -1216,7 +1219,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
     let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
     let hd = -sg / max(length(sg), 1e-6);
-    let wny = 0.12 - 0.9 * (lean + grv);
+    // (and it rounds into the floor at the base, so the floor's sawtooth edge meets a wall lit like the floor)
+    let wny = 0.12 - 0.9 * (lean + grv * nearF) + 1.6 * sstep(0.78, 0.97, fr);
     gWallD = rimD;
     gWallN = vec4f(normalize(vec3f(hd.x, wny, hd.y)), wallW * wCanyon);
     gWallL = max(gWallN.w, slot * sstep(6.0, 12.0, rimD));
@@ -1250,8 +1254,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
-    // slot floors: soft sand
-    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8, 0.99, fr), sstep(0.2, 0.06, slope)));
+    // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.84 + 0.05 * wN, 0.96, fr), sstep(0.2, 0.06, slope)));
     // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
     // side; thicker where sand gathers
     let jq = p.xz * (1.0 / 11.0);
@@ -1467,7 +1471,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // strongest on the wall that faces the sunlit one (its normal points away from the sun)
   if (gBounce.r > 0.0) {
     // (the floor between takes the glow of both walls)
-    let face = mix(1.3, mix(0.2, 1.7, sstep(0.1, -0.6, dot(n.xz, Lh))), sstep(0.3, 0.6, 1.0 - n.y));
+    let face = mix(1.3, mix(0.6, 1.7, sstep(0.1, -0.6, dot(n.xz, Lh))), sstep(0.3, 0.6, 1.0 - n.y));
     col += alb * gBounce * face * (sunC * max(L.y, 0.0) + skyUp * 0.15) * mix(0.6, 1.0, ao);
   }
   // Lumen: the ringed giant and the moons light the dunes from the sky; velvet sheen at grazing angles
