@@ -97,7 +97,7 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
     // a dark ragged base: lobes up to ~350 m deep eaten out of it from below (no ruler-straight lower edge); the
     // rain under it hides where it ends
     let bz = 0.012 + 0.06 * sat(0.5 + (low - 0.5) * 0.8 + (bn.b - 0.5) * 1.3);
-    let core = sstep(need, need + 0.06, cn) * sstep(bz - 0.012, bz + 0.012, hs) * sstep(1.0, 0.96, hs) * mix(1.0, 0.75, anvil) * sp;
+    let core = sstep(need - 0.04, need + 0.14, cn) * sstep(bz - 0.012, bz + 0.012, hs) * sstep(1.0, 0.96, hs) * mix(1.0, 0.75, anvil) * sp;
     c = max(c, core * min(cov + 0.2, 1.0));
   }
   if (c > 0.0 && det > 0.0) {
@@ -112,7 +112,7 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
     let md = mix(hfb, 1.0 - hfb, sat(hf * 4.0));
     // (veils erode relative to their own thin density, cumulus absolutely)
     let cm = mix(ce * mix(prof, 1.0, pk), 1.0, pk);
-    c = sat(remap(c, md * max(y.y, 0.4 * sp) * 0.95 * min(det, 1.0) * cm, cm, 0.0, cm));
+    c = sat(remap(c, md * max(y.y, 0.6 * sp) * 0.95 * min(det, 1.0) * cm, cm, 0.0, cm));
   }
   // cumulus are crisp (dense right behind the edge), veils stay soft
   c = sat(c * mix(1.3, 5.0, ty * ty));
