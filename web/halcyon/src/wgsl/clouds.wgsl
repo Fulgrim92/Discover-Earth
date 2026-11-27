@@ -594,7 +594,9 @@ fn veilDens(p: vec3f, tm: f32) -> f32 {
   let q = p.xz * (1.0 / 380.0) + vec2f(tm * 0.011, -tm * 0.007);
   let n = fbm(q, 3, 640u) * 0.5 + 0.5;
   let ha = max(p.y - heightAny(p.xz), 0.0);
-  return VEIL_D * z * z * (0.3 + 0.7 * n) * (exp(-ha / 160.0) + 0.12 * exp(-ha / 900.0));
+  // it hugs the ground: the thin upper tail is short, or every sky ray from inside a Drift band picked up a pale
+  // wash over 9 km of rising path (the whole sky of a small realm went milky)
+  return VEIL_D * z * z * (0.3 + 0.7 * n) * (exp(-ha / 160.0) + 0.03 * exp(-ha / 350.0));
 }
 // the realms' colours in slow tongues, once per ray at its densest sample
 fn veilTone(p: vec3f, tm: f32) -> vec3f {
@@ -640,7 +642,9 @@ fn veilMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
   let sc = luma(sunCol());
   let ph = hg(dot(d, FR.sun.xyz), 0.6) * 4.0 * PI;
   let lit = luma(mix(rowv(S3).rgb, rowv(S2).rgb, 0.5)) * 1.3 + sc * (0.05 + 0.04 * ph);
-  return vec4f(veilTone(ro + d * bt, tm) * lit * acc, 1.0 - T);
+  // fade in with the probes' zone weight: no straight-edged pane where the probes start or stop finding the zone
+  let zf = sstep(0.015, 0.12, zm);
+  return vec4f(veilTone(ro + d * bt, tm) * lit * acc, 1.0 - T) * zf;
 }
 
 // ---- precipitation under the squalls (DESIGN 12.1): rain shafts and virga seen from afar, snow over the Ice, spore
