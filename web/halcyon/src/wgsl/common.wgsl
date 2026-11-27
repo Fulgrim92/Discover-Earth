@@ -280,7 +280,8 @@ fn cloudFieldC(xz: vec2f, c3: vec4f) -> f32 {
     let wd = normalize(CLOUD_WIND);
     let across = dot(q, vec2f(-wd.y, wd.x)) + 500.0 * vn(q * (1.0 / 5000.0), 660u);
     let st = 0.5 + 0.5 * sin(across * (6.2832 / 2600.0));
-    f += (st - 0.55) * 0.42 * c3.w;
+    // streets only clear the lanes between rows: adding cover along a row welded its cells into one long flat slab
+    f += min(st - 0.75, 0.0) * 0.5 * c3.w;
   }
   return f;
 }
