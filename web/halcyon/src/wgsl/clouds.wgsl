@@ -647,7 +647,11 @@ fn veilMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
   let lit = luma(mix(rowv(S3).rgb, rowv(S2).rgb, 0.5)) * 1.3 + sc * (0.05 + 0.04 * ph);
   // fade in with the probes' zone weight: no straight-edged pane where the probes start or stop finding the zone
   let zf = sstep(0.015, 0.12, zm);
-  return vec4f(veilTone(ro + d * bt, tm) * lit * acc, 1.0 - T) * zf;
+  // the realm colours show only near (inside the band, within ~1.5 km): from afar a Drift reads as neutral haze, or
+  // a Lumen neighbour laid a flat violet sheet along every horizon that faced it (tones are luma-normalised: 1 = grey)
+  let far = sstep(1200.0, 5000.0, bt);
+  let tone = mix(veilTone(ro + d * bt, tm), vec3f(1.0), far * 0.85);
+  return vec4f(tone * lit * acc, 1.0 - T) * zf;
 }
 
 // ---- precipitation under the squalls (DESIGN 12.1): rain shafts and virga seen from afar, snow over the Ice, spore
