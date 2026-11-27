@@ -18,30 +18,38 @@ for (const id of [E_METEOR, E_AURORA, E_ECLIPSE, E_LUNAR, E_MILKYWAY, E_BROCKEN,
 
 export const SKE = new Float64Array(4); // FR.ske before the realm weight
 const SKR = new Int32Array([4, 5, 2, 4]); // realm of each SKE entry: Ice (lunar), Lumen (eclipse), Mirror, Ice (aurora)
-const E = new Float64Array(8); // scratch: [0] envelope, [1] slot, [2] rel, [3] phase, [4..7] geometry
-let pinned = 0, skeOn = 0;
+const E = new Float64Array(8); // scratch: [0] envelope, [1] slot, [2] unused, [3] phase, [4..7] geometry
+const SE = new Float64Array(16); // per slot this frame: envelope, phase (-1: not running)
+let pinned = 0;
+// Every line below runs on every frame, encounter or not (an idle encounter has envelope 0, which leaves the rows as
+// they are): V8 optimises this code with feedback for every load and store during the warm-up. With branches, a path
+// first taken later (a weather pin in the third lap of the tour) deoptimised the whole function for "insufficient
+// type feedback" and its baseline code then boxed every double (tools/alloc.mjs: 67 B/frame).
 
-// envelope of slot s at the clock's time into E[0]: 0.1 by the end of the cue, 1 through the peak, back to 0 by the
-// end (smoothstep written out: a helper returning a double would box it)
-function env(s) {
-  const rel = CLK[C_TIME] - ENC[s * 8 + 4], c = PH[s * 4], b = PH[s * 4 + 1], p = PH[s * 4 + 2], D = PH[s * 4 + 3];
-  E[2] = rel;
-  if (rel < 0 || rel > D) { E[0] = 0; E[3] = -1; return; }
-  if (rel < c) { E[0] = 0.1 * rel / Math.max(c, 1e-3); E[3] = 0; return; }
-  if (rel >= b && rel < p) { E[0] = 1; E[3] = 2; return; }
-  const up = rel < b;
-  let u = up ? (rel - c) / Math.max(b - c, 1e-3) : (rel - p) / Math.max(D - p, 1e-3);
-  u = Math.min(Math.max(u, 0), 1); u = u * u * (3 - 2 * u);
-  if (up) { E[0] = 0.1 + 0.9 * u; E[3] = 1; } else { E[0] = 1 - u; E[3] = 3; }
-}
-// first running slot of type ty into E[1] (-1 if none), its envelope in E[0]
-function find(ty) {
-  E[1] = -1; E[0] = 0;
+// envelopes of all slots at the clock's time into SE: 0.1 by the end of the cue, 1 through the peak, back to 0 by the
+// end (smoothstep written out, every case computed and then selected: no branch holds a load or store of its own)
+function envAll() {
+  const now = CLK[C_TIME];
   for (let s = 0; s < 8; s++) {
-    if (ENC[s * 8] !== ty) continue;
-    env(s);
-    if (E[3] >= 0) { E[1] = s; return; }
+    const rel = now - ENC[s * 8 + 4], c = PH[s * 4], b = PH[s * 4 + 1], p = PH[s * 4 + 2], D = PH[s * 4 + 3];
+    const cue = 0.1 * rel / Math.max(c, 1e-3);
+    let u = Math.min(Math.max((rel - c) / Math.max(b - c, 1e-3), 0), 1); u = u * u * (3 - 2 * u);
+    let v = Math.min(Math.max((rel - p) / Math.max(D - p, 1e-3), 0), 1); v = v * v * (3 - 2 * v);
+    const val = rel < c ? cue : rel < b ? 0.1 + 0.9 * u : rel < p ? 1 : 1 - v;
+    const ph = rel < c ? 0 : rel < b ? 1 : rel < p ? 2 : 3;
+    const inside = rel >= 0 && rel <= D;
+    SE[s * 2] = inside ? val : 0; SE[s * 2 + 1] = inside ? ph : -1;
   }
+}
+// first running slot of type ty into E[1] (-1 if none), its envelope in E[0], its phase in E[3]
+function find(ty) {
+  let bs = -1, ba = 0, bp = -1;
+  for (let s = 7; s >= 0; s--) {
+    const a = SE[s * 2], ph = SE[s * 2 + 1];
+    const m = ENC[s * 8] === ty && ph >= 0;
+    bs = m ? s : bs; ba = m ? a : ba; bp = m ? ph : bp;
+  }
+  E[0] = ba; E[1] = bs; E[3] = bp;
 }
 function scaleSky(o, k) { // sky light (zenith, horizon, sunward) of the row at o times k
   for (let c = 0; c < 3; c++) { TABLE[o + F.S2 * 4 + c] *= k; TABLE[o + F.S3 * 4 + c] *= k; TABLE[o + F.S4 * 4 + c] *= k; }
@@ -82,52 +90,43 @@ export function skyEncDirector(cam, fwd) {
 // after skyTick, before the camera's row is blended (main.js skyTime)
 export function skyEncRows() {
   SKE[0] = 0; SKE[1] = 0; SKE[2] = 0; SKE[3] = 0;
-  // nearly every frame: no sky encounter in any slot (integer compares only)
-  let any = 0;
-  for (let s = 0; s < 8; s++) { const ty = ENC[s * 8]; if (ty >= E_METEOR && ty <= E_VEIL) any = 1; }
-  if (any === 0) {
-    skeOn = 0; WX_ENC[0] = 0;
-    if (pinned) { WX_PIN[2] = 0; pinned = 0; }
-    return;
-  }
-  skeOn = 1;
+  envAll();
   // 19 total lunar eclipse (Ice): the moon dims to a quarter and turns copper; the ice under it reddens
   find(E_LUNAR);
-  if (E[1] >= 0) {
+  {
     const o = 4 * ROWF, a = E[0];
     SKE[0] = a;
     TABLE[o + F.S8 * 4 + 2] *= 1 - 0.72 * a;
     TABLE[o + F.S5 * 4 + 1] *= 1 - 0.6 * a; // the aurora quiets (the red moon is the event)
-    exposeRealm(4);
   }
   // 17 aurora surge to a corona (Ice): the curtains brighten threefold and a corona opens overhead
   find(E_AURORA);
-  if (E[1] >= 0) {
+  {
     const o = 4 * ROWF, a = E[0];
     SKE[3] = a;
     TABLE[o + F.S5 * 4 + 1] *= 1 + 2.0 * a;
     // more aurora light on the snow (the night floor in skyTick scales with S5.y but ran before this)
     TABLE[o + F.S2 * 4 + 1] += 0.012 * a; TABLE[o + F.S2 * 4 + 2] += 0.008 * a;
     TABLE[o + F.S3 * 4 + 1] += 0.014 * a; TABLE[o + F.S3 * 4 + 2] += 0.009 * a;
-    exposeRealm(4);
   }
+  exposeRealm(4);
   // 18 the ringed giant eclipses the sun (Lumen): it swings across, the sun goes behind it (diamond ring on the
   // limb, the giant's air lit as a ring), daylight goes and the land lights itself
   find(E_ECLIPSE);
-  if (E[1] >= 0) {
+  {
     const o = 5 * ROWF, m = E[0];
     SKE[1] = m;
     giantOcc(o, m);
-    const oc = E[4];
+    const oc = E[4] * Math.min(m * 1e6, 1); // none while idle (the giant at home may still cover a low sun)
     TABLE[o + F.S0 * 4 + 2] *= 1 - 0.995 * oc;
     scaleSky(o, 1 - 0.93 * oc);
     TABLE[o + F.S7 * 4 + 3] += 0.55 * oc; // the land's own glow (night light)
-    exposeRealm(5);
   }
+  exposeRealm(5);
   // 20 night falls for a minute (Mirror): the sun's light goes, the stars and the Milky Way come out, above and in
   // the mirror below
   find(E_MILKYWAY);
-  if (E[1] >= 0) {
+  {
     const o = 2 * ROWF, a = E[0];
     SKE[2] = a;
     TABLE[o + F.S0 * 4 + 2] *= 1 - 0.998 * a;
@@ -135,52 +134,49 @@ export function skyEncRows() {
     const st = 0.0015 * a; // starlight and airglow
     TABLE[o + F.S2 * 4] += st; TABLE[o + F.S2 * 4 + 1] += st * 1.1; TABLE[o + F.S2 * 4 + 2] += st * 1.8;
     TABLE[o + F.S3 * 4] += st; TABLE[o + F.S3 * 4 + 1] += st * 1.1; TABLE[o + F.S3 * 4 + 2] += st * 1.6;
-    TABLE[o + F.S5 * 4] = Math.max(TABLE[o + F.S5 * 4], a);
-    exposeRealm(2);
+    TABLE[o + F.S5 * 4] = Math.max(TABLE[o + F.S5 * 4], a); // (S5 is never negative: a = 0 changes nothing)
   }
+  exposeRealm(2);
   // 21 Brocken spectre (Stone Forest): the cloud sea rises out of the valleys to just under the pillar tops, so there
   // is cloud below in the antisolar direction for the glory (composite.wgsl encGlory)
   find(E_BROCKEN);
-  if (E[1] >= 0) {
-    const o = 3 * ROWF;
-    TABLE[o + F.C2 * 4 + 1] += 420 * E[0];
-  }
+  TABLE[3 * ROWF + F.C2 * 4 + 1] += 420 * E[0];
   // weather encounters: a squall pinned where the event is (the view direction is DIR turned back: encounters.js
-  // site() sets DIR = (-fz, fx)), lightning walking along the cell
-  WX_ENC[0] = 0;
-  let pin = 0;
-  find(E_RAINBOW); // 22: a squall rolls in opposite the sun; its bow stands in the rain against the dark cell
-  if (E[1] >= 0 && E[0] > 0.01) {
-    // wide and centred on the antisolar side of the camera, so the whole 42 degree arc has rain behind it
-    const az = TABLE[Math.max(W_ID[0], 0) * ROWF + F.S0 * 4 + 1] * (Math.PI / 180);
-    const r = 4500 * (0.45 + 0.55 * E[0]);
-    WX_PIN[0] = IN[1] - Math.sin(az) * (r + 600); WX_PIN[1] = IN[3] + Math.cos(az) * (r + 600); WX_PIN[2] = r; pin = 1;
-  }
-  find(E_RAINSHAFT); // 24: a lone shaft far out over the salt, doubled in the mirror
-  if (!pin && E[1] >= 0 && E[0] > 0.01) {
-    // 6 km out along the view the encounter was set in (DIR is the crossing direction, the view is (DIR.z, -DIR.x))
-    const s = E[1], fx = DIR[s * 2 + 1], fz = -DIR[s * 2];
-    WX_PIN[0] = ENC[s * 8 + 1] + fx * 3500; WX_PIN[1] = ENC[s * 8 + 3] + fz * 3500; WX_PIN[2] = 1500 + 1300 * E[0]; pin = 1;
-  }
-  find(E_DRYSTORM); // 23: a dry storm on the horizon; its strikes walk along it, the virga under it
-  if (!pin && E[1] >= 0 && E[0] > 0.01) {
-    const s = E[1], fx = DIR[s * 2 + 1], fz = -DIR[s * 2];
-    WX_PIN[0] = ENC[s * 8 + 1] + fx * 1500; WX_PIN[1] = ENC[s * 8 + 3] + fz * 1500; WX_PIN[2] = 3000 * (0.5 + 0.5 * E[0]); pin = 1;
-    if (E[3] >= 1 && E[3] <= 2) {
-      // every 1.4 s, stepping 900 m along the line of the storm (DIR), back and forth over 8 km
-      WX_ENC[0] = 1.4; WX_ENC[1] = WX_PIN[0]; WX_ENC[2] = WX_PIN[1]; WX_ENC[3] = DIR[s * 2]; WX_ENC[4] = DIR[s * 2 + 1];
-    }
-  }
-  if (pin) pinned = 1;
-  else if (pinned) { WX_PIN[2] = 0; pinned = 0; }
+  // site() sets DIR = (-fz, fx)), lightning walking along the cell. All three candidates are computed; the first
+  // running one is kept
+  // 22: a squall rolls in opposite the sun; its bow stands in the rain against the dark cell; wide and centred on the
+  // antisolar side of the camera, so the whole 42 degree arc has rain behind it
+  find(E_RAINBOW);
+  const on1 = E[1] >= 0 && E[0] > 0.01;
+  const az = TABLE[Math.max(W_ID[0], 0) * ROWF + F.S0 * 4 + 1] * (Math.PI / 180);
+  const r1 = 4500 * (0.45 + 0.55 * E[0]);
+  const x1 = IN[1] - Math.sin(az) * (r1 + 600), z1 = IN[3] + Math.cos(az) * (r1 + 600);
+  // 24: a lone shaft far out over the salt, doubled in the mirror, 3.5 km out along the view the encounter was set
+  // in (DIR is the crossing direction, the view is (DIR.z, -DIR.x))
+  find(E_RAINSHAFT);
+  const on2 = E[1] >= 0 && E[0] > 0.01;
+  const s2 = Math.max(E[1], 0);
+  const x2 = ENC[s2 * 8 + 1] + DIR[s2 * 2 + 1] * 3500, z2 = ENC[s2 * 8 + 3] - DIR[s2 * 2] * 3500, r2 = 1500 + 1300 * E[0];
+  // 23: a dry storm on the horizon; its strikes walk along it (every 1.4 s, stepping 900 m along the line of the
+  // storm, DIR, back and forth over 8 km), the virga under it
+  find(E_DRYSTORM);
+  const on3 = E[1] >= 0 && E[0] > 0.01, ph3 = E[3];
+  const s3 = Math.max(E[1], 0), dx = DIR[s3 * 2], dz = DIR[s3 * 2 + 1];
+  const x3 = ENC[s3 * 8 + 1] + dz * 1500, z3 = ENC[s3 * 8 + 3] - dx * 1500, r3 = 3000 * (0.5 + 0.5 * E[0]);
+  const pin = on1 || on2 || on3;
+  const px = on1 ? x1 : on2 ? x2 : x3, pz = on1 ? z1 : on2 ? z2 : z3, pr = on1 ? r1 : on2 ? r2 : r3;
+  WX_PIN[0] = pin ? px : WX_PIN[0]; WX_PIN[1] = pin ? pz : WX_PIN[1];
+  WX_PIN[2] = pin ? pr : pinned ? 0 : WX_PIN[2];
+  pinned = pin ? 1 : 0;
+  const bolt = on3 && !on1 && !on2 && ph3 >= 1 && ph3 <= 2;
+  WX_ENC[0] = bolt ? 1.4 : 0; WX_ENC[1] = px; WX_ENC[2] = pz; WX_ENC[3] = dx; WX_ENC[4] = dz;
 }
 
 // after the camera's realm weights are known (main.js prepareFrame, after blendAtA): FR.ske
 export function skyEncFrame(fr, o) {
-  if (skeOn === 0) { fr[o] = 0; fr[o + 1] = 0; fr[o + 2] = 0; fr[o + 3] = 0; return; }
   for (let i = 0; i < 4; i++) {
     let w = 0;
-    if (SKE[i] > 0) for (let k = 0; k < 4; k++) if (W_ID[k] === SKR[i]) w = W_W[k];
+    for (let k = 0; k < 4; k++) { const wk = W_W[k]; w = W_ID[k] === SKR[i] ? wk : w; }
     fr[o + i] = SKE[i] * w;
   }
 }
