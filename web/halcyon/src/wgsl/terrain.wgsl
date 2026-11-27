@@ -1364,13 +1364,36 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let sR45 = vn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u) * bl(45.0, fp) +
       0.8 * vn3d(p * vec3f(1.0 / 70.0, 1.0 / 320.0, 1.0 / 70.0) + vec3f(2.0, 5.0, 3.0)).x * sstep(0.15, 0.35, slope) +
       0.6 * vn(rotq(p.xz * (1.0 / 120.0)) + 1.7, 611u);
-    let snowE = h + 15.0 * nL + 8.0 * nM + 220.0 * conc + 90.0 * ca + 25.0 * nS + 55.0 * sR + 110.0 * sV + 60.0 * sR45;
     // a wide margin of thinning cover, broken by the small-scale noise into a dusting with rock showing through
-    let cover = sstep(M2v.w - 80.0, M2v.w + 30.0, snowE);
-    let snow = sstep(0.3, 0.7, cover + 0.3 * sR + 0.15 * sV)
-      * sstep(0.7, 0.6, slope + 0.08 * nM + 0.08 * sR - 0.3 * sV - 0.15 * (rd.x - 1.0) - 0.4 * max(conc, 0.0) - 0.1 * sstep(550.0, 800.0, hz));
-    // on the steep faces snow lies only in the couloirs: streaks down the fall line, bare rock ribs between
-    let snowF = snow * mix(1.0, sstep(-0.05, 0.2, sV + 2.0 * conc + 0.3 * sR45), sstep(0.22, 0.42, slope));
+    // (the cover itself is altitude with a gully reach: its outline must not be the shape of the snow, or the
+    // noise in it prints round patches; the shapes come from the ledges, couloirs and caps below)
+    let cover = sstep(M2v.w - 60.0, M2v.w + 40.0, h + 15.0 * nL + 8.0 * nM + 120.0 * conc + 40.0 * sR45);
+    // Where snow lies is read from the terrain's shape at fixed scales, from the clip heights themselves (24 m and
+    // 80 m baselines), not from this level's normal: a coarse level's normal smooths a face into gentle patches, which
+    // took snow as round spots mid-face. Early-summer granite (Dolomites, Patagonia): a full cap only on the gentle
+    // summit shoulders; on the faces, thin bands on the ledges between rock bands (where the face is locally flatter
+    // than its 80 m trend) and long streaks down the couloirs; bare rock on the steep walls.
+    var snowF = 0.0;
+    if (cover > 0.01) {
+      let ex = vec2f(1.0, 0.0); let ez = vec2f(0.0, 1.0);
+      let g24 = vec2f(clipH(l0, p.xz + ex * 24.0) - clipH(l0, p.xz - ex * 24.0), clipH(l0, p.xz + ez * 24.0) - clipH(l0, p.xz - ez * 24.0)) * (1.0 / 48.0);
+      let g80 = vec2f(clipH(l0, p.xz + ex * 80.0) - clipH(l0, p.xz - ex * 80.0), clipH(l0, p.xz + ez * 80.0) - clipH(l0, p.xz - ez * 80.0)) * (1.0 / 160.0);
+      let s24 = length(g24); let s80 = length(g80); // tangent of the slope at each baseline
+      // (a cap only on the convex shoulders: a gentle bench mid-face is a ledge, not a summit)
+      let cap = sstep(0.5, 0.3, s80 + 0.3 * sR45 + 0.1 * sR) * sstep(0.08, -0.06, conc + 0.05 * sR45);
+      // ledges: horizontal bands (following the contours, gently warped), held where the face is locally flatter
+      let lph = (h + 14.0 * vn(p.xz * (1.0 / 110.0), 620u) + 4.0 * vn(p.xz * (1.0 / 35.0), 621u)) * (1.0 / 24.0);
+      let lines = sstep(0.6, 0.9, sin(lph * 6.2832)) * bl(24.0, fp);
+      let bench = sstep(-0.25, 0.1, s80 - s24 + 0.15 * sR45);
+      let ledge = lines * sstep(0.15, 0.5, bench + 0.25 * sR);
+      // couloirs: long streaks down the gullies (concavity plus the fall-line noise)
+      // (a 40 m x 260 m noise stretched down the fall line, unfiltered: it must survive the coarse bake far off)
+      // (its zero sheets cut the faces in thin lines down the fall line; the gullies widen them)
+      let coulN = vn3d(p * vec3f(1.0 / 40.0, 1.0 / 300.0, 1.0 / 40.0) + vec3f(6.0, 2.0, 8.0)).x;
+      let coul = sstep(0.8, 0.93, 1.0 - abs(coulN) + 2.0 * max(conc, 0.0) + 1.2 * max(ca, 0.0) + 0.15 * sV);
+      let face = max(ledge, coul) * sstep(5.5, 4.0, s24); // the sheerest walls (over ~78 deg) hold nothing
+      snowF = sstep(0.3, 0.7, cover + 0.3 * sR + 0.15 * sV) * max(cap, face);
+    }
     ac = mix(ac, M2v.rgb * (0.86 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)), snowF);
     // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;
