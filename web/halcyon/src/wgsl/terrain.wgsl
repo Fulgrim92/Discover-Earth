@@ -1193,10 +1193,17 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let rv = vec3f(0.46, 0.19, 0.25);
     var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
     ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
-    // (bed contrast fades within a few metres of the eye: there the wall's 0.5 m mesh facets sit at different depths
-    // and perspective shifts each facet's lines into stair steps)
-    let nearF = sstep(4.0, 16.0, dist);
-    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    // (the sharp bed lines soften within a few metres of the eye, where they would trace the zigzag of the wall's
+    // 0.5 m mesh facets; there a world-space grain stretched along the beds keeps the rock textured: thin wavy
+    // laminae from a 3D noise, which no facet bends into a line)
+    let nearF = mix(0.35, 1.0, sstep(4.0, 16.0, dist));
+    var grain = 0.0;
+    let wgr = bl(0.5, fp) * (1.0 - sstep(10.0, 30.0, dist));
+    if (wgr > 0.0) {
+      grain = (vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6)).x * 0.7 +
+        vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
+    }
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN + 0.07 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
@@ -1255,7 +1262,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
     // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
-    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.84 + 0.05 * wN, 0.96, fr), sstep(0.2, 0.06, slope)));
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8 + 0.06 * wN, 0.97, fr), sstep(0.2, 0.06, slope)));
     // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
     // side; thicker where sand gathers
     let jq = p.xz * (1.0 / 11.0);
