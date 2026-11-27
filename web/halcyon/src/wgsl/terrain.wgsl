@@ -1193,10 +1193,17 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let rv = vec3f(0.46, 0.19, 0.25);
     var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
     ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
-    // (bed contrast fades within a few metres of the eye: there the wall's 0.5 m mesh facets sit at different depths
-    // and perspective shifts each facet's lines into stair steps)
-    let nearF = sstep(4.0, 16.0, dist);
-    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    // (the sharp bed lines soften within a few metres of the eye, where they would trace the zigzag of the wall's
+    // 0.5 m mesh facets; there a world-space grain stretched along the beds keeps the rock textured: thin wavy
+    // laminae from a 3D noise, which no facet bends into a line)
+    let nearF = mix(0.35, 1.0, sstep(4.0, 16.0, dist));
+    var grain = 0.0;
+    let wgr = bl(0.5, fp) * (1.0 - sstep(10.0, 30.0, dist));
+    if (wgr > 0.0) {
+      grain = (vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6)).x * 0.7 +
+        vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
+    }
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN + 0.07 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
@@ -1255,7 +1262,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
     // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
-    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.84 + 0.05 * wN, 0.96, fr), sstep(0.2, 0.06, slope)));
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8 + 0.06 * wN, 0.97, fr), sstep(0.2, 0.06, slope)));
     // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
     // side; thicker where sand gathers
     let jq = p.xz * (1.0 / 11.0);
@@ -1297,7 +1304,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     }
     // forest: dense dark conifer clumps with gaps, a few golden larch
     // (slope = 1 - n.y: 0.2 is ~37 deg, 0.5 is 60 deg); a ragged tree line around 500 m
-    let fz = sstep(20.0, 80.0, hz) * sstep(560.0, 430.0, hz + 50.0 * nS) * sstep(0.46, 0.34, slope + 0.05 * nS);
+    let fz = sstep(10.0, 50.0, hz) * sstep(620.0, 480.0, hz + 60.0 * nS + 40.0 * nM) * sstep(0.5, 0.38, slope + 0.05 * nS);
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
     if (wtr > 0.0 && fz > 0.01) {
@@ -1305,7 +1312,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       forest = mix(vec3f(0.06, 0.09, 0.04), vec3f(0.025, 0.04, 0.02), sstep(-0.5, 0.6, cl) * wtr);
       forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, vn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
-    let fd = fz * sstep(-0.75, -0.3, nM + 0.4 * nL); // a continuous dark belt with a few clearings
+    let fd = fz * sstep(-0.9, -0.55, nM + 0.4 * nL); // a continuous dark belt with a few clearings
     // a bumpy canopy: crowns catch light on their sun side (a normal, so it reads at distance too)
     let wcn = bl(7.0, fp);
     if (wcn > 0.0 && fd > 0.01) { let cn = vnoised(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
@@ -1321,12 +1328,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       let j1 = abs(vn3d(q1 * vec3f(1.0 / 7.0, 1.0 / 35.0, 1.0 / 35.0)).x);
       let j2 = abs(vn3d(vec3f(q1.z, p.y, -q1.x) * vec3f(1.0 / 9.0, 1.0 / 35.0, 1.0 / 35.0) + vec3f(13.0, 0.0, 5.0)).x);
       let j3 = abs(vn3d(p * vec3f(1.0 / 40.0, 1.0 / 6.0, 1.0 / 40.0) + vec3f(0.0, 7.0, 0.0)).x);
-      let crack = max(1.0 - sstep(0.0, 0.045, j1), 1.0 - sstep(0.0, 0.045, j2));
-      let ledge = 1.0 - sstep(0.0, 0.1, j3);
-      gr *= 1.0 - (0.5 * crack + 0.3 * ledge) * wj * sstep(0.15, 0.3, slope);
+      let crack = max(1.0 - sstep(0.0, 0.07, j1), 1.0 - sstep(0.0, 0.07, j2));
+      let ledge = 1.0 - sstep(0.0, 0.12, j3);
+      gr *= 1.0 - (0.22 * crack + 0.14 * ledge) * wj * sstep(0.15, 0.3, slope);
     }
     gr *= mix(1.0, 0.5, sstep(0.0, 0.35, conc)); // gullies and couloirs in shadow
-    let rockA = max(rockW * (1.0 - fd), sstep(0.38, 0.5, slope + 0.06 * nM));
+    let rockA = max(rockW * (1.0 - fd), sstep(0.42, 0.54, slope + 0.06 * nM));
     ac = mix(ac, gr, rockA);
     // ribs and runnels down the faces at 10-40 m (a normal: reads where the mesh is too coarse for them)
     let wrb = bl(24.0, fp);
@@ -1343,11 +1350,28 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // steep faces
     let wsn = bl(20.0, fp);
     var sR = 0.0; // ragged edge: snow holds in hollows and on ledges at 5-20 m
-    if (wsn > 0.0) { sR = (vn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * vn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp)) * wsn; }
-    let snowE = hz + 260.0 * conc + 40.0 * nS + 60.0 * sR;
-    let snow = sstep(M2v.w - 40.0, M2v.w + 20.0, snowE)
-      * sstep(0.7, 0.6, slope + 0.08 * nM + 0.08 * sR - 0.15 * (rd.x - 1.0) - 0.4 * max(conc, 0.0) - 0.1 * sstep(550.0, 800.0, hz));
-    ac = mix(ac, M2v.rgb * (0.9 + 0.08 * nS), snow);
+    if (wsn > 0.0) { sR = (vn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * vn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp) +
+      0.25 * vn(rotq(p.xz * (1.0 / 2.5)), 609u) * bl(2.5, fp)) * wsn; }
+    // (the edge follows the gullies: concavity at two scales, and on the faces a noise stretched down the fall line
+    // that draws couloir fingers and bare ribs between them, not the round outline of a broad height noise)
+    var sV = 0.0;
+    let wsv = bl(28.0, fp) * sstep(0.15, 0.35, slope);
+    if (wsv > 0.0) {
+      sV = (vn3d(p * vec3f(1.0 / 28.0, 1.0 / 160.0, 1.0 / 28.0) + vec3f(4.0, 0.0, 9.0)).x +
+        0.5 * vn3d(p * vec3f(1.0 / 9.0, 1.0 / 60.0, 1.0 / 9.0) + vec3f(1.0, 3.0, 7.0)).x * bl(9.0, fp)) * wsv;
+    }
+    // (and the large couloirs and ragged lobes at 45-120 m, which still read from far off and in the coarse bake)
+    let sR45 = vn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u) * bl(45.0, fp) +
+      0.8 * vn3d(p * vec3f(1.0 / 70.0, 1.0 / 320.0, 1.0 / 70.0) + vec3f(2.0, 5.0, 3.0)).x * sstep(0.15, 0.35, slope) +
+      0.6 * vn(rotq(p.xz * (1.0 / 120.0)) + 1.7, 611u);
+    let snowE = h + 15.0 * nL + 8.0 * nM + 220.0 * conc + 90.0 * ca + 25.0 * nS + 55.0 * sR + 110.0 * sV + 60.0 * sR45;
+    // a wide margin of thinning cover, broken by the small-scale noise into a dusting with rock showing through
+    let cover = sstep(M2v.w - 80.0, M2v.w + 30.0, snowE);
+    let snow = sstep(0.3, 0.7, cover + 0.3 * sR + 0.15 * sV)
+      * sstep(0.7, 0.6, slope + 0.08 * nM + 0.08 * sR - 0.3 * sV - 0.15 * (rd.x - 1.0) - 0.4 * max(conc, 0.0) - 0.1 * sstep(550.0, 800.0, hz));
+    // on the steep faces snow lies only in the couloirs: streaks down the fall line, bare rock ribs between
+    let snowF = snow * mix(1.0, sstep(-0.05, 0.2, sV + 2.0 * conc + 0.3 * sR45), sstep(0.22, 0.42, slope));
+    ac = mix(ac, M2v.rgb * (0.86 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)), snowF);
     // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;
     var ice = mix(vec3f(0.62, 0.72, 0.8), M2v.rgb * 0.9, sstep(0.0, 0.6, nM + 0.3 * nS));
@@ -1361,8 +1385,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let shoreA = sstep(4.0, 1.0, h + 1.5 * nS);
     ac = mix(ac, M3v.rgb * (0.8 + 0.3 * gd.x), shoreA);
     alb = mix(alb, ac, wAlp);
-    rough = mix(rough, mix(0.9, 0.45, max(snow, gl)), wAlp);
-    iceSnow = max(iceSnow, max(snow, gl) * wAlp * 0.6);
+    rough = mix(rough, mix(0.9, 0.45, max(snowF, gl)), wAlp);
+    iceSnow = max(iceSnow, max(snowF, gl) * wAlp * 0.6);
     wet = max(wet, shoreA * 0.5 * wAlp);
   }
 
