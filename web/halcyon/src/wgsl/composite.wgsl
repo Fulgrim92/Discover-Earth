@@ -281,7 +281,9 @@ struct VO { @builtin(position) pos: vec4f }
       let dd = nh * nh * (a2 - 1.0) + 1.0;
       rc += sunCol() * min(a2 / (PI * dd * dd) * 0.25, 60.0) * sstep(0.0, 0.05, L.y) * cloudShadow(P, L, rw);
       // refraction + absorption
-      let thick = min(dist - tw, depth / max(-d.y, 0.02));
+      // never negative: within the distance quantisation margin the floor can sit just in front of the surface, and a
+      // negative path made transmission > 1 and subtracted the scatter colour (magenta / cyan strokes along shores)
+      let thick = max(min(dist - tw, depth / max(-d.y, 0.02)), 0.0);
       let ruv = clamp(uv + n.xz * 0.04 * min(depth, 4.0) / (1.0 + tw * 0.02), vec2f(0.0), vec2f(1.0));
       var under = textureSampleLevel(sceneT, linS, ruv, 0.0).rgb;
       let dist2 = textureSampleLevel(distT, linS, ruv, 0.0).x;
@@ -289,6 +291,20 @@ struct VO { @builtin(position) pos: vec4f }
       // (land beyond the shore seen through clear deep water: green flecks), it falls back to the unshifted floor
       if (dist2 + max(0.6, dist2 * 0.0015) < tw || dist2 > dist + max(4.0, dist - tw)) { under = col; }
       if (isSky) { under = vec3f(0.0); }
+      // Coral Atoll: the clear lagoon shows its floor: sand ripples (1.1 m) and moving caustics, fading with depth
+      // and with the floor's pixel footprint (a real branch on the atoll weight)
+      let wAt = bf(rw, M7).x;
+      if (wAt > 0.01 && depth < 25.0 && tw < 400.0 && !isSky) {
+        let Pf = P.xz + d.xz * thick;
+        let fpF = foot + thick * pix;
+        let ph = dot(Pf, vec2f(0.8, 0.6)) * (6.2832 / 1.1) + 3.0 * vn(Pf * (1.0 / 6.0), 491u);
+        let rip = 0.14 * sin(ph) * sstep(0.6, 0.15, fpF);
+        let tt = FR.time.x;
+        let c1 = 1.0 - abs(vn(Pf * 0.55 + vec2f(tt * 0.21, tt * 0.13), 592u));
+        let c2 = 1.0 - abs(vn(Pf * 0.7 - vec2f(tt * 0.17, -tt * 0.19), 593u));
+        let cau = pow(c1 * c2, 6.0) * 2.2 * sstep(1.2, 0.3, fpF) * exp(-0.12 * depth) * sstep(0.0, 0.2, L.y);
+        under *= 1.0 + (rip + cau) * wAt;
+      }
       let path = min(thick, 400.0);
       let tr = exp(-w0.rgb * path);
       let I = rowv(S3).w;
@@ -300,9 +316,17 @@ struct VO { @builtin(position) pos: vec4f }
       let foamAmt = rowv(G3).w;
       let fz = sstep(1.2, 0.0, depth + 0.3 * vn(P.xz * 0.3 + vec2f(FR.time.x * 0.3, 0.0), 550u));
       let fn1 = sstep(0.1, 0.6, vn(P.xz * 1.7 + vec2f(0.0, FR.time.x * 0.5), 551u) * 0.5 + 0.5 * fz);
-      let foam = max(max(fz * fn1 * foamAmt * bf(rw, G3).w, clamp(lf.z, 0.0, 1.0)), surf.y);
+      // (on an atoll the reef flat is awash everywhere: shore foam only where it is nearly dry, the surf is the crest)
+      let foam = max(max(fz * fn1 * foamAmt * bf(rw, G3).w * (1.0 - 0.85 * wAt), clamp(lf.z, 0.0, 1.0)), surf.y);
       wcol = mix(wcol, vec3f(0.8) * (sunCol() * 0.25 + mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I), foam * 0.6);
-      col = mix(wcol, rc, refl * (1.0 - foam));
+      // Coral Atoll surf: a bright broken white band where the swell breaks on the algal ridge of the reef edge
+      var crest = 0.0;
+      if (wAt > 0.01) {
+        let br = vn(P.xz * 0.11 + vec2f(FR.time.x * 0.35, 0.0), 594u) * 0.5 + 0.5 + 0.25 * vn(P.xz * 0.8 + vec2f(0.0, FR.time.x * 0.6), 595u);
+        crest = wAt * sstep(0.34, 0.14, depth) * sstep(0.35, 0.7, br);
+        wcol = mix(wcol, vec3f(0.95) * (sunCol() * 0.55 + mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I), crest * 0.9);
+      }
+      col = mix(wcol, rc, refl * (1.0 - max(foam, crest)));
       if (VW.cam.w == 5.0) { col = rc; }
       if (VW.cam.w == 6.0) { col = wcol; }
       if (VW.cam.w == 7.0) { col = n * 0.5 + 0.5; }

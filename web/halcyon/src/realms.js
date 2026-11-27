@@ -194,7 +194,7 @@ const R = [
     F0: ['#b8d4f0', 1 / 70000], F1: ['#e0ecf4', 1 / 80000], F2: [2, 1 / 30, 1 / 1800, 0.4],
     C0: [0.3, 600, 1700, 1.0], C1: ['#ffffff', 0], C2: [0, 0, 0, 7],
     C3: [1.0, 1.0, 0.75, 0], C4: ['#000000', 0],
-    W0: [0.42, 0.065, 0.04, 0.45], W1: ['#0f5a96', 0.08], W2: ['#000000', 0],
+    W0: [0.42, 0.065, 0.04, 0.45], W1: ['#0a3d73', 0.08], W2: ['#000000', 0],
     G0: [-0.7, 1.05, 1.0, 0.6], G1: ['#000000', 0.5], G2: ['#ffffff', 0.04], G3: [1, 1, 1, 0.9],
   },
   { // 7 Slot Canyons (Antelope, Zion Narrows): a sandstone mesa cut by sinuous slots, amphitheatres, high sun
@@ -216,18 +216,18 @@ const R = [
   { // 8 Alpine Crown (Dolomites, Moraine Lake): granite towers, hanging glaciers, turquoise lakes, larch and meadow
     T0: [1 / 1800, 1800, 20, 600], T1: [0.9, 0.45, 4, 1.5], T2: [0.85, 0.8, 70, 0.9], T3: [0, 12, 0, 8],
     T4: [0, 140, 0, 0.3], T5: [0, 0, 0, 0], T6: [0, 0, 0, 0], T7: [0, 0, 0, 0], T8: [0, 90, 0, 0],
-    M0: ['#4f7a33', 1], M1: ['#7d7a76', 0.7], M2: ['#f4f6fa', 850], M3: ['#8c8a80', 1.5],
+    M0: ['#4f7a33', 1], M1: ['#6c6d6f', 0.7], M2: ['#f4f6fa', 430], M3: ['#8c8a80', 1.5],
     M4: [0, 0, 0, 0], M5: [0, 0, 1, 0.6], M6: ['#000000', 0],
     // sky (sky programmer): thin crisp mountain air (less air above, little haze), a low sun whose light turns
     // rose on the peaks (alpenglow: warm sunward horizon, afterglow), smooth lens-shaped veils over the summits
     // and orographic banners snagging on them (cloudwx.wgsl), a strong wind aloft
-    S0: [16, 110, 7.0, 0.53], S1: ['#ffb27a', 1.0], S2: ['#3a6cc4', 2.6], S3: ['#f0d0b8', 1.0],
+    S0: [24, 210, 7.0, 0.53], S1: ['#ffb27a', 1.0], S2: ['#3a6cc4', 2.6], S3: ['#f0d0b8', 1.0],
     S4: ['#ff9e78', 3.0], S5: [0, 0, 0, 0], S6: [1, 0.04, 0.6, 0.4], S7: ['#ff8aa0', 0],
     S8: [-15, 22, 0.9, 1.0], A0: [0.85, 0.35, 0.8, 1], A1: [5.802, 13.558, 33.1, 1.0], A2: [1, 1, 1, 1],
     F0: ['#c4d4ec', 1 / 80000], F1: ['#e0e6ee', 1 / 30000], F2: [30, 1 / 40, 1 / 2000, 0.5],
     C0: [0.24, 2100, 2800, 0.9], C1: ['#ffffff', 0], C2: [0, 0, 0, 9],
     C3: [0.5, 0.2, 0.3, 0], C4: ['#000000', 0],
-    W0: [0.26, 0.085, 0.065, 0.15], W1: ['#3fb5b0', 0.05], W2: ['#000000', 0.05],
+    W0: [0.3, 0.09, 0.07, 0.06], W1: ['#0e5a5e', 0.04], W2: ['#000000', 0.05],
     G0: [-0.5, 1.0, 1.0, 0.6], G1: ['#000000', 0.5], G2: ['#ffffff', 0.04], G3: [1, 1, 1, 0.2],
   },
 ];
@@ -248,8 +248,8 @@ const LIFE = [
 // the wave 1 fields default to off in the first six realms
 const WAVE1 = { T9: [0, 1450, 0, 0], T10: [0, 0, 0, 0], T11: [0, 0, 0, 0], M7: [0, 0, 0, 0] };
 for (let r = 0; r < 6; r++) for (const k in WAVE1) if (!R[r][k]) R[r][k] = WAVE1[k];
-R[6].T9 = [1, 1450, 12, 330]; R[6].T10 = [0, 0, 0, 0]; R[6].T11 = [0, 0, 0, 0]; R[6].M7 = [1, 0, 0, 0];
-R[7].T9 = [0, 1450, 0, 0]; R[7].T10 = [1, 22, 62, 320]; R[7].T11 = [0, 0, 0, 0]; R[7].M7 = [0, 1, 0, 0];
+R[6].T9 = [1, 1450, 7, 330]; R[6].T10 = [0, 0, 0, 0]; R[6].T11 = [0, 0, 0, 0]; R[6].M7 = [1, 0, 0, 0];
+R[7].T9 = [0, 1450, 0, 0]; R[7].T10 = [1, 6, 46, 320]; R[7].T11 = [0, 0, 0, 0]; R[7].M7 = [0, 1, 0, 0];
 R[8].T9 = [0, 1450, 0, 0]; R[8].T10 = [0, 0, 0, 0]; R[8].T11 = [1, 260, 1, 0]; R[8].M7 = [0, 0, 1, 0];
 for (let r = 0; r < R.length; r++) Object.assign(R[r], LIFE[r]);
 
@@ -441,6 +441,7 @@ export const W_ID = new Int32Array(4);
 export const W_W = new Float64Array(4);
 export const W_NEAR = new Float64Array(4); // x, z, realm, dmin
 const SD = new Float64Array(9), SX = new Float64Array(9), SZ = new Float64Array(9), SI = new Int32Array(9);
+const UI = new Int32Array(9), UW = new Float64Array(9); // realmWeightsA: distinct realms in the band, their weights
 
 function site(i, j, k) {
   if (i >= -CUR_R && i <= CUR_R && j >= -CUR_R && j <= CUR_R) {
@@ -496,20 +497,31 @@ export function realmWeightsA() {
       if (d < dmin) { dmin = d; kmin = k; }
     }
   }
-  W_ID[0] = -1; W_ID[1] = -1; W_ID[2] = -1; W_ID[3] = -1;
-  W_W[0] = 0; W_W[1] = 0; W_W[2] = 0; W_W[3] = 0;
-  let sum = 0;
+  // every realm in the band sums its sites' weights; where more than four realms meet, the four largest stay (the
+  // one dropped is the smallest, so a swap at equal weights changes nothing: no seam; first-come slots would drop a
+  // large weight whenever a fifth realm entered the band earlier in the site order)
+  let n = 0;
   for (let k = 0; k < 9; k++) {
     const e = (SD[k] - dmin) / BAND;
     if (e >= 1) continue;
     const a = 1 - e, w = a * a * a * (a * (a * 6 - 15) + 10); // smootherstep: no kink, no threshold
     const id = SI[k];
     let s = 0;
-    while (s < 4 && W_ID[s] !== id && W_ID[s] !== -1) s++;
-    if (s === 4) continue;
-    W_ID[s] = id; W_W[s] += w; sum += w;
+    while (s < n && UI[s] !== id) s++;
+    if (s === n) { UI[n] = id; UW[n] = 0; n++; }
+    UW[s] += w;
   }
-  for (let s = 0; s < 4; s++) W_W[s] /= sum;
+  while (n > 4) {
+    let m = 0;
+    for (let s = 1; s < n; s++) if (UW[s] <= UW[m]) m = s;
+    for (let s = m; s < n - 1; s++) { UI[s] = UI[s + 1]; UW[s] = UW[s + 1]; }
+    n--;
+  }
+  let sum = 0;
+  for (let s = 0; s < n; s++) sum += UW[s];
+  for (let s = 0; s < 4; s++) {
+    if (s < n) { W_ID[s] = UI[s]; W_W[s] = UW[s] / sum; } else { W_ID[s] = -1; W_W[s] = 0; }
+  }
   W_NEAR[0] = SX[kmin]; W_NEAR[1] = SZ[kmin]; W_NEAR[2] = SI[kmin]; W_NEAR[3] = dmin;
 }
 
