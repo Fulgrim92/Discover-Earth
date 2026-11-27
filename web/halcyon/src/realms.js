@@ -56,7 +56,7 @@ export const FIELDS = [
   'C0', // cover, base (m), top (m), density
   'C1', // tint rgb, sea layer weight
   'C2', // sea base (m), sea top (m), sea density, wind (m/s)
-  'C3', // cell size (0 broad fields .. 1 small cells), type (0 stratus/veil .. 1 towering cumulus), erosion, 0
+  'C3', // cell size (0 broad fields .. 1 small cells), type (0 stratus/veil .. 1 towering cumulus), erosion, streets (0..1, rows along the wind)
   'C4', // emission rgb (luminous clouds), emission intensity
   // water
   'W0', // absorption rgb (1/m), wave amplitude
@@ -186,14 +186,15 @@ const R = [
     T4: [0, 140, 0, 0.3], T5: [0, 0, 0, 0], T6: [0, 0, 0, 0], T7: [0, 0, 0, 0], T8: [0, 90, 0, 0],
     M0: ['#2f6a2a', 1], M1: ['#463d36', 0.7], M2: ['#3a7a34', 9000], M3: ['#f2ece0', 2.2],
     M4: [0, 0, 0, 0], M5: [0, 0, 0.3, 0.3], M6: ['#000000', 0],
-    // sky (sky programmer): clean maritime air (visibility well over 60 km), a deep blue zenith over a high sun,
-    // small trade-wind cumulus with flat bases at 600 m and tops near 1.7 km, a steady 7 m/s trade
+    // sky (sky programmer; S1-S4 colours come from the A rows through atmo.js): humid tropical air, a soft bright
+    // haze low down (sea-salt Mie under a 1.4 km scale height) under a clear blue zenith, rows of small trade-wind
+    // cumulus with flat bases at 600 m (cell streets along the 7 m/s trade); their bases take the lagoon's turquoise
     S0: [64, 200, 7.0, 0.53], S1: ['#fffaf0', 0.6], S2: ['#2a64cc', 2.4], S3: ['#a6c8e8', 1.2],
     S4: ['#e4eef6', 2.0], S5: [0, 0, 0, 0], S6: [1, 0.04, 0, 0.55], S7: ['#000000', 0],
-    S8: [-15, 22, 0.9, 1.0], A0: [1, 0.45, 0.78, 1], A1: [5.802, 13.558, 33.1, 1.0], A2: [1, 1, 1, 1],
-    F0: ['#b8d4f0', 1 / 70000], F1: ['#e0ecf4', 1 / 80000], F2: [2, 1 / 30, 1 / 1800, 0.4],
-    C0: [0.3, 600, 1700, 1.0], C1: ['#ffffff', 0], C2: [0, 0, 0, 7],
-    C3: [1.0, 1.0, 0.75, 0], C4: ['#000000', 0],
+    S8: [-15, 22, 0.9, 1.0], A0: [1, 0.7, 0.8, 1], A1: [5.802, 13.558, 33.1, 1.4], A2: [1, 1, 1, 1],
+    F0: ['#c4daf2', 1 / 60000], F1: ['#e6f0f6', 1 / 60000], F2: [4, 1 / 30, 1 / 1500, 0.5],
+    C0: [0.32, 600, 1800, 1.0], C1: ['#ffffff', 0], C2: [0, 0, 0, 7],
+    C3: [1.0, 1.0, 0.75, 1], C4: ['#000000', 0],
     W0: [0.42, 0.065, 0.04, 0.45], W1: ['#0a3d73', 0.08], W2: ['#000000', 0],
     G0: [-0.7, 1.05, 1.0, 0.6], G1: ['#000000', 0.5], G2: ['#ffffff', 0.04], G3: [1, 1, 1, 0.9],
   },
@@ -202,14 +203,14 @@ const R = [
     T4: [0, 140, 0, 0.3], T5: [0, 0, 0, 0], T6: [0, 0, 0, 0], T7: [0, 0, 0, 0], T8: [0, 90, 0, 0],
     M0: ['#8a8a5a', 0.15], M1: ['#b8643a', 0.85], M2: ['#e8c890', 9000], M3: ['#d89a5a', 0],
     M4: [0, 0, 0, 0], M5: [0, 0, 0, 0], M6: ['#000000', 0],
-    // sky (sky programmer): hard high desert light (crisp shadows, the slots lit by bounce), a deep blue zenith in
-    // dry clear air with only a little dust low down, a few small cumulus high over the mesa
+    // sky (sky programmer): hard dry desert light (crisp shadows, the slots lit by bounce), a deep blue zenith over a
+    // pale hot horizon (a thin layer of fine dust, 0.7 km scale height), nearly no haze, rare high cirrus
     S0: [62, 160, 7.0, 0.53], S1: ['#fff6ea', 0.4], S2: ['#1d4fb8', 2.6], S3: ['#b8cce4', 1.15],
     S4: ['#f0e8dc', 2.0], S5: [0, 0, 0, 0], S6: [0.85, 0.02, 0, 0.8], S7: ['#000000', 0],
-    S8: [-15, 22, 0.9, 1.0], A0: [1, 0.5, 0.8, 1], A1: [5.802, 13.558, 33.1, 1.2], A2: [1, 1, 1, 1],
-    F0: ['#d8c8b0', 1 / 60000], F1: ['#f0e0c8', 1 / 40000], F2: [40, 1 / 30, 1 / 1800, 0.5],
-    C0: [0.14, 3200, 3900, 0.8], C1: ['#ffffff', 0], C2: [0, 0, 0, 4],
-    C3: [0.9, 0.7, 0.9, 0], C4: ['#000000', 0],
+    S8: [-15, 22, 0.9, 1.0], A0: [1, 0.6, 0.72, 1], A1: [5.802, 13.558, 33.1, 0.7], A2: [1, 1, 1, 1],
+    F0: ['#e2d6c4', 1 / 90000], F1: ['#f0e0c8', 1 / 90000], F2: [20, 1 / 30, 1 / 1200, 0.5],
+    C0: [0.12, 6200, 6700, 0.35], C1: ['#ffffff', 0], C2: [0, 0, 0, 12],
+    C3: [0.1, 0.0, 0.5, 0], C4: ['#000000', 0],
     W0: [0.4, 0.06, 0.03, 0.3], W1: ['#2a5a50', 0.1], W2: ['#000000', 0],
     G0: [-1.0, 1.05, 1.0, 0.6], G1: ['#000000', 0.5], G2: ['#ffffff', 0.04], G3: [1, 1, 1, 0.2],
   },
@@ -218,15 +219,15 @@ const R = [
     T4: [0, 140, 0, 0.3], T5: [0, 0, 0, 0], T6: [0, 0, 0, 0], T7: [0, 0, 0, 0], T8: [0, 90, 0, 0],
     M0: ['#4f7a33', 1], M1: ['#6c6d6f', 0.7], M2: ['#f4f6fa', 430], M3: ['#8c8a80', 1.5],
     M4: [0, 0, 0, 0], M5: [0, 0, 1, 0.6], M6: ['#000000', 0],
-    // sky (sky programmer): thin crisp mountain air (less air above, little haze), a low sun whose light turns
-    // rose on the peaks (alpenglow: warm sunward horizon, afterglow), smooth lens-shaped veils over the summits
-    // and orographic banners snagging on them (cloudwx.wgsl), a strong wind aloft
+    // sky (sky programmer): thin crisp mountain air (less air above, hardly any haze: distant ridges stay sharp), a
+    // deep blue zenith, small fair-weather cumulus over the peaks (plus orographic caps, cloudwx.wgsl), a faint
+    // valley mist; at a low sun the peaks glow rose (afterglow)
     S0: [24, 210, 7.0, 0.53], S1: ['#ffb27a', 1.0], S2: ['#3a6cc4', 2.6], S3: ['#f0d0b8', 1.0],
     S4: ['#ff9e78', 3.0], S5: [0, 0, 0, 0], S6: [1, 0.04, 0.6, 0.4], S7: ['#ff8aa0', 0],
-    S8: [-15, 22, 0.9, 1.0], A0: [0.85, 0.35, 0.8, 1], A1: [5.802, 13.558, 33.1, 1.0], A2: [1, 1, 1, 1],
-    F0: ['#c4d4ec', 1 / 80000], F1: ['#e0e6ee', 1 / 30000], F2: [30, 1 / 40, 1 / 2000, 0.5],
-    C0: [0.24, 2100, 2800, 0.9], C1: ['#ffffff', 0], C2: [0, 0, 0, 9],
-    C3: [0.5, 0.2, 0.3, 0], C4: ['#000000', 0],
+    S8: [-15, 22, 0.9, 1.0], A0: [0.8, 0.3, 0.8, 1.2], A1: [5.802, 13.558, 33.1, 1.0], A2: [1, 1, 1, 1],
+    F0: ['#c4d4ec', 1 / 120000], F1: ['#e4eaf0', 1 / 6000], F2: [45, 1 / 25, 1 / 2000, 0.5],
+    C0: [0.22, 2700, 3500, 1.0], C1: ['#ffffff', 0], C2: [0, 0, 0, 9],
+    C3: [1.0, 1.0, 0.8, 0], C4: ['#000000', 0],
     W0: [0.3, 0.09, 0.07, 0.06], W1: ['#0e5a5e', 0.04], W2: ['#000000', 0.05],
     G0: [-0.5, 1.0, 1.0, 0.6], G1: ['#000000', 0.5], G2: ['#ffffff', 0.04], G3: [1, 1, 1, 0.2],
   },

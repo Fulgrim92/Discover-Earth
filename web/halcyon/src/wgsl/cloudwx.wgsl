@@ -11,7 +11,7 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
   let xz = CW.win.xy + (vec2f(id.xy) + 0.5) * CW.win.z;
   let rw = realmWeights(xz);
   let c0 = bf(rw, C0); let c1 = bf(rw, C1); let c2 = bf(rw, C2); let c3 = bf(rw, C3);
-  let f = cloudField(xz, c3.x);
+  let f = cloudFieldC(xz, c3);
   var cov = cloudCov(f, c0.x);
   // weather cells (common.wgsl wxCell): clear sky thins the realm's cover, a squall closes it and towers up
   let wn = wxCell(xz);
@@ -47,7 +47,9 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
   textureStore(outWx, id.xy, vec4f(cov, base, max(top, base + 60.0), c0.w * (1.0 + 1.6 * wst)));
   // the sea's own top and density are normalised by its weight, so the layer does not sag at realm borders
   let sw = max(c1.w, 1e-3);
-  let sea = c1.w * seaCov(xz) * (c2.z / sw);
+  // ... but it thins out across the Drift band (weight squared): a neighbour's sea no longer lies as a grey fog band
+  // on the horizon of the realm next door (Coral Atoll looking toward the Stone Forest)
+  let sea = c1.w * c1.w * seaCov(xz) * (c2.z / sw);
   // a squall is cumulonimbus in any realm: cumulus type (a stratus deck's flat lens stacked into pancakes)
   textureStore(outWy, id.xy, vec4f(max(c3.y, wst), c3.z, sea, select(0.0, c2.y / sw, c1.w > 1e-3)));
 }

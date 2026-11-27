@@ -196,7 +196,7 @@ fn phaseC(mu: f32, c: f32) -> f32 {
 
 // Light for the clouds of one pixel: the realm blended where the ray first meets cloud, so a neighbouring realm's
 // clouds are lit by its own sun and sky (the next realm on the horizon shows its own light).
-struct CL { L: vec3f, sc: vec3f, zen: vec3f, hor: vec3f, sw: vec3f, night: vec3f, tint: vec3f, emis: vec3f, amb: f32, aur: f32 }
+struct CL { L: vec3f, sc: vec3f, zen: vec3f, hor: vec3f, sw: vec3f, night: vec3f, tint: vec3f, emis: vec3f, gnd: vec3f, amb: f32, aur: f32 }
 var<private> gCL: CL;
 var<private> gCLok: bool;
 fn cloudLight(xz: vec2f) -> CL {
@@ -214,6 +214,9 @@ fn cloudLight(xz: vec2f) -> CL {
   o.emis = rowv(C4).rgb * min(rowv(C4).w, bf(rw, C4).w); // and only the luminous realm's own clouds
   o.amb = bf(rw, S6).x;
   o.aur = bf(rw, S5).y;
+  // light thrown up from below: a lagoon over white sand (the Coral Atoll, T9) is bright turquoise, and so are the
+  // undersides of the cumulus above it (as in photographs of atolls)
+  o.gnd = vec3f(0.22, 0.78, 0.74) * bf(rw, T9).x;
   // halfway to the camera realm's light: a neighbour's clouds keep their own sun but sit in this sky
   // (at night the neighbours' sun is mostly withheld: they stay dark shapes against this sky)
   // a moonlit realm (S5.w without a giant) counts as night here
@@ -242,7 +245,7 @@ fn shade(p: vec3f, d: vec3f, hf: f32, od: f32, dens: f32, sea: bool) -> vec3f {
   // below the base (albedo ~0.15); cloud colour comes from that light, not from a tint
   let sc = gCL.sc;
   let top = mix(gCL.hor, gCL.zen, 0.75) * 1.25;
-  let bot = mix(gCL.hor, gCL.zen, 0.55) * 0.7 + sc * max(L.y, 0.0) * 0.15 * 0.5;
+  let bot = mix(gCL.hor, gCL.zen, 0.55) * 0.7 + sc * max(L.y, 0.0) * (0.15 * 0.5 + gCL.gnd * 0.1);
   var amb = mix(bot, top, sat(hf)) * mix(0.6, 1.0, sat(hf)) + gCL.night * 0.5;
   var sunK = 8.0;
   if (sea) {

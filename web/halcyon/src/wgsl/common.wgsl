@@ -271,6 +271,19 @@ fn cloudField(xz: vec2f, small: f32) -> f32 {
   }
   return 0.5 + wl * (0.55 - 0.3 * small) + mix(wm * 0.75, ws + wm * 0.25, small);
 }
+// the field for a realm's C3 (cell size x, streets w): with C3.w the cells line up in streets along the wind,
+// rows ~2.6 km apart that wander a little (trade-wind cumulus over the Coral Atoll)
+fn cloudFieldC(xz: vec2f, c3: vec4f) -> f32 {
+  var f = cloudField(xz, c3.x);
+  if (c3.w > 0.001) {
+    let q = xz - CLOUD_WIND * FR.time.x;
+    let wd = normalize(CLOUD_WIND);
+    let across = dot(q, vec2f(-wd.y, wd.x)) + 500.0 * vn(q * (1.0 / 5000.0), 660u);
+    let st = 0.5 + 0.5 * sin(across * (6.2832 / 2600.0));
+    f += (st - 0.55) * 0.42 * c3.w;
+  }
+  return f;
+}
 // coverage of the main layer from the field and the realm's cover c0.x (0 = none, 1 = overcast)
 fn cloudCov(f: f32, cover: f32) -> f32 {
   return sstep(1.0 - cover - 0.12, 1.0 - cover + 0.36, f);
@@ -322,7 +335,7 @@ fn cloudShadowF(p: vec3f, L: vec3f, c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f) 
       }
       tr = 1.0 - occ;
     } else if (c0.x > 0.005) {
-      let cv = cloudCov(cloudField(xz, c3.x), c0.x);
+      let cv = cloudCov(cloudFieldC(xz, c3), c0.x);
       tr = 1.0 - sstep(0.05, 0.6, cv) * clamp(c0.w * 0.85, 0.0, 0.88);
     }
   }
