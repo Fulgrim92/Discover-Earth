@@ -310,9 +310,14 @@ struct VO { @builtin(position) pos: vec4f }
       }
       let path = min(thick, 400.0);
       let tr = exp(-w0.rgb * path);
+      // the floor is lit through the water above it: the sun's path down is absorbed too (reds go first, so a
+      // shallow sandy floor turns aqua and a deeper one blue-green instead of keeping its dry colour)
+      let trDown = exp(-w0.rgb * min(depth / max(L.y, 0.25), 400.0));
+      under *= trDown;
       let I = rowv(S3).w;
-      // in-water scattering: lit by the sky dome and the sun (a lit body of water, not a black hole)
-      let scat = w1.rgb * (mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I * 1.1 + sunCol() * max(L.y, 0.0) * 0.6 + rowv(S7).rgb * rowv(S7).w);
+      // in-water scattering: lit by the sky dome and the sun (a lit body of water, not a black hole); the light
+      // scattered back up leaves through the surface into a wider cone, so its radiance drops by 1 / n^2 (n = 1.33)
+      let scat = w1.rgb * (mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I * 1.1 + sunCol() * max(L.y, 0.0) * 0.6 + rowv(S7).rgb * rowv(S7).w) * 0.565;
       var wcol = under * tr + (scat + w2.rgb * 0.6) * (1.0 - tr);
       wcol = mix(wcol, vec3f(0.75, 0.73, 0.7) * (mix(rowv(S3).rgb, rowv(S2).rgb, 0.4) * I + sunCol() * max(L.y, 0.0) * 0.5), saltRim * 0.25);
       // foam at the shore
@@ -382,7 +387,10 @@ struct VO { @builtin(position) pos: vec4f }
   if (ph > 0.004 && VW.cam.w != 8.0) {
     let air = 1.0 - exp(-min(tEnd, 30000.0) * (rowv(F0).w * 3.0 + rowv(F1).w * 0.2));
     let sh = sunShafts(uv, jit);
-    col += sunCol() * sh * ph * sstep(0.004, 0.03, ph) * air * rowv(F2).w * 0.35;
+    // the air's sunlit in-scatter is already in the fog and the sky; shafts are where it is missing: the shadows
+    // of ridges and clouds cut darker rays into it (adding a lit-air glow on top doubled the glare round the sun)
+    let shaft = sunCol() * ph * sstep(0.004, 0.03, ph) * air * rowv(F2).w * 0.35;
+    col = max(col - shaft * (1.0 - sh), col * 0.4);
   }
   col = rainNear(col, d, pix);
   return vec4f(col, 1.0);

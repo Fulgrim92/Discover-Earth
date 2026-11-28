@@ -56,7 +56,9 @@ fn neutral(c0: vec3f) -> vec3f {
   return mix(c, vec3f(np), g);
 }
 
-// AgX base + punchy look
+const AGX_SAT: f32 = 1.12;
+const AGX_POW: f32 = 1.06;
+// AgX base + camera look
 fn agx(c0: vec3f) -> vec3f {
   let m = mat3x3f(0.842479, 0.0423282, 0.0423756, 0.0784336, 0.878468, 0.0784336, 0.0792237, 0.0791661, 0.879142);
   let mi = mat3x3f(1.19688, -0.0528969, -0.0529716, -0.0980209, 1.15190, -0.0980435, -0.0990297, -0.0989612, 1.15107);
@@ -65,10 +67,12 @@ fn agx(c0: vec3f) -> vec3f {
   c = (c + 12.47393) / 16.5;
   let x2 = c * c; let x4 = x2 * x2;
   c = 15.5 * x4 * x2 - 40.14 * x4 * c + 31.96 * x4 - 6.868 * x2 * c + 0.4298 * x2 + 0.1191 * c - 0.00232;
-  // punchy
+  // camera look (a stabilised drone camera in its normal colour profile): AgX base keeps its gentle toe and
+  // shoulder; only a touch of saturation and contrast back (the old "punchy" look, 1.25x saturation and a 1.12
+  // power, turned turf lime and lagoons neon)
   let l = dot(c, vec3f(0.2126, 0.7152, 0.0722));
-  c = l + 1.25 * (c - l);
-  c = pow(max(c, vec3f(0.0)), vec3f(1.12));
+  c = l + AGX_SAT * (c - l);
+  c = pow(max(c, vec3f(0.0)), vec3f(AGX_POW));
   c = mi * c;
   // back to linear for the shared encode
   return pow(max(c, vec3f(0.0)), vec3f(2.2));

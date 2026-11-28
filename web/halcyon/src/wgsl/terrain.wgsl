@@ -586,6 +586,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   if (wBaseA > 0.01) {
   gCost += 8.0;
   var grass = M0v.rgb * (0.85 + 0.22 * nL + 0.12 * gd.x);
+  // pasture is never one green: drier, yellower sward and lusher, bluer-green patches tens of metres across
+  grass *= mix(vec3f(0.92, 0.98, 1.06), vec3f(1.14, 1.04, 0.8), sstep(-0.45, 0.45, nM + 0.35 * nL));
   grass = mix(grass, grass * vec3f(1.22, 1.28, 0.8), ridge * 0.6); // yellow-green on the dry crests
   grass = mix(grass, grass * vec3f(0.62, 0.78, 0.72), hollow * 0.7);
   // heather and dry ochre grass: drifts elongated along the contours, muted, never blotches
@@ -621,6 +623,20 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let q = p.xz * (1.0 / 0.35);
     let sn = 0.65 * vn(rotq(q), 237u) + 0.35 * vn(rotq(rotq(q * 0.61 + 17.3)), 235u);
     grass *= 1.0 - 0.3 * sstep(0.0, 0.7, sn) * wC;
+  }
+  // grazed pasture on steep slopes (Faroe, Lofoten): terracettes, sheep tracks along the contours every ~0.7 m of
+  // height, each a thin darker riser of bare soil under a lip of turf; they wander with the ground (warped height),
+  // break off along the slope, and fade to their mean tone once a step drops under ~2 pixels of height span, so
+  // 30-300 m away a slope reads as grazed turf instead of a flat green fill
+  let wTr = sstep(0.06, 0.12, slope) * sstep(0.42, 0.3, slope) * (1.0 - hollow) * M5v.w * M0v.w;
+  if (wTr > 0.01) {
+    let sT = (h + 0.5 * nS + 1.6 * nM) * (1.0 / 0.7);
+    let bT = sstep(1.2, 0.45, fwhv / 0.7);
+    let brk = sstep(-0.25, 0.25, vn(vec2f(u * (1.0 / 9.0), sT * (1.0 / 3.0)), 241u) + 0.3 * nM);
+    let ph = fract(sT);
+    let riser = sstep(0.62, 0.8, ph) * sstep(1.0, 0.86, ph);
+    let tr = mix(0.11, riser, bT) * brk * wTr;
+    grass = mix(grass, mix(grass * 0.62, vec3f(0.09, 0.075, 0.05), 0.35), tr);
   }
 
   let soil = mix(vec3f(0.085, 0.07, 0.05), M1v.rgb * 1.4, 0.4) * (0.85 + 0.3 * gd.x);

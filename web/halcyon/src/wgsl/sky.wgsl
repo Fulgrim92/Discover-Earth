@@ -436,8 +436,8 @@ fn odMist(y0: f32, dy: f32, t: f32, top: f32, k: f32) -> f32 {
 }
 
 // Aerial perspective from the realm's air: Rayleigh (8 km) and Mie (A1.w km) extinction along the segment, plus
-// the realm's extra ground haze (F0.w, falloff F2.z); the in-scattered light is the clear sky along the same
-// direction scaled to this segment's opacity. Then the low mist (F1, F2.x, F2.y).
+// the realm's extra ground haze (F0.w, falloff F2.z, scattering like Mie); in-scatter per channel (below). Then the
+// low mist (F1, F2.x, F2.y).
 fn applyFog(col: vec3f, ro: vec3f, d: vec3f, t: f32) -> vec3f {
   let a0 = rowv(A0); let a1 = rowv(A1);
   let f0 = rowv(F0); let f1 = rowv(F1); let f2 = rowv(F2);
@@ -445,17 +445,38 @@ fn applyFog(col: vec3f, ro: vec3f, d: vec3f, t: f32) -> vec3f {
   let oR = odExp(y0, d.y, t, 1.0 / 8000.0);
   let oM = odExp(y0, d.y, t, 1.0 / (max(a1.w, 0.2) * 1000.0));
   let oH = f0.w * odExp(y0, d.y, t, f2.z);
-  let tau = a1.rgb * (1e-6 * a0.x) * oR + vec3f(3.996e-6 * a0.y / 0.9 * oM + oH);
+  let bR = a1.rgb * (1e-6 * a0.x); let bM = 3.996e-6 * a0.y / 0.9;
+  let tauRs = bR * oR; let tauMs = bM * 0.9 * oM + oH;
+  let tau = tauRs + vec3f(bM * oM + oH);
   let T = exp(-tau);
-  let S = atmoSky(vec3f(d.x, max(d.y, 0.0) + 0.01, d.z));
-  let Lu = S.rgb / max(1.0 - S.a, 0.05);
-  var c = col * T + Lu * (1.0 - dot(T, vec3f(0.3333)));
+  // In-scatter per channel. Near: single scattering of the key light with each component's own phase (Rayleigh's
+  // blue; the Mie and haze aureole round the sun in the sun's colour) plus the sky's light scattered isotropically
+  // (display radiance = pi x radiance per unit optical depth: key light x pi x phase + sky irradiance / 4). Far: the
+  // clear sky along the same direction, which is the in-scatter of a long reference path (the LUT ray, ~300 km of air
+  // plus the same ground haze), of which this segment holds the share (1 - T) / (1 - Tref) per channel; the hand-over
+  // follows how much of the reference opacity the segment holds, so land at the horizon meets the sky without a step.
+  // (The old version gave every distance the horizon's pale colour by one grey weight: a flat white-grey veil
+  // instead of blue distance and a warm glow toward the sun.)
+  let mu = dot(d, FR.sun.xyz);
+  let Es = sunCol();
+  let Ea = (mix(rowv(S3).rgb, rowv(S2).rgb, 0.55) * rowv(S3).w + rowv(S7).rgb * rowv(S7).w) * 0.25;
+  let sR = Es * (0.1875 * (1.0 + mu * mu)) + Ea;
+  let sM = Es * (PI * hg(mu, a0.z)) + Ea;
+  let inP = (1.0 - T) * (tauRs * sR + tauMs * sM) / max(tau, vec3f(1e-6));
+  let dr = max(d.y, 0.0) + 0.01;
+  let S = atmoSky(vec3f(d.x, dr, d.z));
+  let tR = 300000.0;
+  let tauRef = bR * odExp(y0, dr, tR, 1.0 / 8000.0) + vec3f(bM * odExp(y0, dr, tR, 1.0 / (max(a1.w, 0.2) * 1000.0))
+             + f0.w * odExp(y0, dr, tR, f2.z));
+  let opR = 1.0 - exp(-tauRef);
+  let inS = S.rgb * (1.0 - T) / max(opR, vec3f(0.05));
+  let hw = clamp(dot(1.0 - T, vec3f(0.3333)) / max(dot(opR, vec3f(0.3333)), 0.05), 0.0, 1.0);
+  var c = col * T + mix(inP, inS, hw * hw);
   // low mist: lit by the sky and the key light
   // fog banks (common.wgsl wxFogBank) drift through: thicker low mist where a bank lies over the path
   let fb = 0.5 * (wxFogBank(ro.xz) + wxFogBank(ro.xz + d.xz * min(t, 6000.0)));
   let om = f1.w * odMist(ro.y, d.y, t, f2.x, f2.y) * (1.0 + 3.0 * fb);
-  let mu = dot(d, FR.sun.xyz);
-  let sc = sunCol();
+  let sc = Es;
   let cm = f1.rgb * (mix(rowv(S3).rgb, rowv(S2).rgb, 0.4) * 1.2 + sc * (0.12 + hg(mu, 0.6) * f2.w * 0.5)) + rowv(S7).rgb * rowv(S7).w;
   // where the mist saturates along a near-horizontal line of sight it must meet the sky at the horizon without a
   // step: its in-scatter goes to the sky's own radiance there (else far land and sea under the horizon read as a
