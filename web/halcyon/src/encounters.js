@@ -91,6 +91,7 @@ export const CUE = new Float32Array(8);
 export const IN = new Float64Array(9);
 // director state: [0] next common, [1] next rare, [2] events started, [3] forced type, [4] forced et, [5] disabled,
 // [6] seed, [7] forced placed, [8] latest active peak end, [9] free slot
+const CB = new Float64Array(1); // cueOut scratch
 const ST = new Float64Array(16); // [10] start time scratch, [11] weight scratch, [12..15] prepared next times
 // realm-weight scratch is shared (realms.js): the director saves and restores it around its own query
 const SV_ID = new Int32Array(4), SV_W = new Float64Array(4), SV_N = new Float64Array(4), SV_IN = new Float64Array(2);
@@ -176,15 +177,17 @@ function site(ty, k, forced) {
 // the latest peak end among active slots (absolute time), and a free slot (or -1) into ST[9]
 function scan() {
   const t = IN[0];
-  let pe = -1e9; ST[9] = -1;
+  // Every slot's times are read every frame and the running maximum lives in ST[8], so no path here is cold until
+  // the first event starts (a first-seen keyed load deoptimises, and the interpreter boxes every double it reads)
+  // and no local mixes a constant with doubles (a tagged phi boxes each store).
+  ST[8] = -1e9; ST[9] = -1;
   for (let s = 0; s < NSLOT; s++) {
-    const o = s * 8;
-    if (ENC[o] && t > ENC[o + 4] + ENC[o + 5]) ENC[o] = 0;
-    if (!ENC[o]) { if (ST[9] < 0) ST[9] = s; continue; }
-    const p = ENC[o + 4] + PH[s * 4 + 2];
-    if (p > pe) pe = p;
+    const o = s * 8, t0 = ENC[o + 4], end = t0 + ENC[o + 5], pk = t0 + PH[s * 4 + 2];
+    const on = ENC[o] && t <= end ? 1 : 0;
+    ENC[o] *= on; // an event past its end frees its slot (a store every frame: not a cold one)
+    if (!on && ST[9] < 0) ST[9] = s;
+    ST[8] = Math.max(ST[8], pk - (1 - on) * 4e9);
   }
-  ST[8] = pe;
 }
 
 // pick a type for the drone's realm: rare or common; returns 0 if none fits
@@ -274,8 +277,12 @@ function prepare(rare, n) {
 // CUE: the most recent active slot's type, place and phase; seq bumps on a new event or a new phase
 function cueOut() {
   const t = IN[0];
-  let best = -1, bt = -1e9;
-  for (let s = 0; s < NSLOT; s++) { const o = s * 8; if (ENC[o] && ENC[o + 4] <= t && ENC[o + 4] > bt) { bt = ENC[o + 4]; best = s; } }
+  let best = -1; CB[0] = -1e9; // (the best start time in a typed array: see scan)
+  for (let s = 0; s < NSLOT; s++) {
+    const o = s * 8, t0 = ENC[o + 4];
+    const on = ENC[o] && t0 <= t && t0 > CB[0] ? 1 : 0;
+    CB[0] = Math.max(CB[0], t0 - (1 - on) * 4e9); best = on ? s : best;
+  }
   if (best < 0) { CUE[6] = -1; return; }
   const o = best * 8, rel = t - ENC[o + 4];
   let ph = 3;

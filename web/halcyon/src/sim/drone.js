@@ -6,7 +6,7 @@
 // Frames: world metres, Y up, right-handed, yaw 0 looks down -Z. Body: +X right, +Y up (thrust), -Z nose.
 // Quaternions [x,y,z,w] rotate body -> world.
 
-import { qmul, qmulConjA, qnorm, qyawA, qrotvec, qfromUp, vrot, vrotInv, vup, qheadingA, hashi, HASH_SCALE, vnoiseA } from './qmath.js';
+import { qmul, qmulConjA, qnorm, qyawA, qrotvec, vrot, vrotInv, vup, qheadingA, hashi, HASH_SCALE, vnoiseA } from './qmath.js';
 import * as T from './terrain.js';
 
 export const G = 9.81;
@@ -368,7 +368,8 @@ function gpsControl() {
 
   const fn = Math.sqrt(ax * ax + fy * fy + az * az);
   f3[0] = ax / fn; f3[1] = fy / fn; f3[2] = az / fn;
-  qfromUp(qa, f3);
+  // tilt that turns world up onto f3 (qfromUp, inlined: fy >= g - aDn > 0, so the opposite case never occurs)
+  qa[0] = f3[2]; qa[1] = 0; qa[2] = -f3[0]; qa[3] = Math.max(1 + f3[1], 1e-6); qnorm(qa);
   qyawA(qb, hold, 3);
   qmul(qd, qa, qb);
   S[S_KTILT] = GPS.att; S[S_KYAW] = GPS.attYaw; S[S_YAWFF] = yawRate; S[S_RMAX] = GPS.rateMax;

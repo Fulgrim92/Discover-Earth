@@ -203,30 +203,27 @@ function bindActive(b) {
   const i = b - 200; return i < MAX_AXES && axes[i] < -0.5 ? 1 : 0;
 }
 
+// read the pad and map its calibrated axes onto the four sticks (gp). The mapping lives here rather than in poll()
+// so that this function stays too big for V8 to inline: the getGamepads() snapshot is then charged to pollPad, the
+// platform site the allocation gate expects, whatever poll() itself grows into.
 function pollPad() {
   padInfo[0] = 0;
-  if (!hasNav) return;
-  const pads = navigator.getGamepads(); // platform snapshot (the one allowed allocation)
-  if (!pads) return;
+  const pads = hasNav ? navigator.getGamepads() : null; // platform snapshot (the one allowed allocation)
   let g = null;
-  const want = cfgI[C_PADINDEX];
-  if (want >= 0 && want < pads.length && pads[want]) g = pads[want];
-  else for (let i = 0; i < pads.length; i++) { const c = pads[i]; if (c && c.connected && c.axes.length >= 2) { g = c; break; } }
-  if (!g) return;
-  const ga = g.axes, gb = g.buttons;
-  const na = ga.length < MAX_AXES ? ga.length : MAX_AXES, nb = gb.length < MAX_BUTTONS ? gb.length : MAX_BUTTONS;
-  for (let i = 0; i < na; i++) axes[i] = ga[i];
-  for (let i = na; i < MAX_AXES; i++) axes[i] = 0;
-  for (let i = 0; i < nb; i++) buttons[i] = gb[i].value;
-  for (let i = nb; i < MAX_BUTTONS; i++) buttons[i] = 0;
-  padInfo[0] = 1; padInfo[1] = g.index; padInfo[2] = na; padInfo[3] = nb;
-}
-
-// read everything once per frame. manualThrottle: throttle stick is absolute (Angle/Acro), so the keyboard
-// throttle key ratchets instead of springing back.
-export function poll(manualThrottle) {
-  const dt = ARG[0];
-  pollPad();
+  if (pads) {
+    const want = cfgI[C_PADINDEX];
+    if (want >= 0 && want < pads.length && pads[want]) g = pads[want];
+    else for (let i = 0; i < pads.length; i++) { const c = pads[i]; if (c && c.connected && c.axes.length >= 2) { g = c; break; } }
+  }
+  if (g) {
+    const ga = g.axes, gb = g.buttons;
+    const na = ga.length < MAX_AXES ? ga.length : MAX_AXES, nb = gb.length < MAX_BUTTONS ? gb.length : MAX_BUTTONS;
+    for (let i = 0; i < na; i++) axes[i] = ga[i];
+    for (let i = na; i < MAX_AXES; i++) axes[i] = 0;
+    for (let i = 0; i < nb; i++) buttons[i] = gb[i].value;
+    for (let i = nb; i < MAX_BUTTONS; i++) buttons[i] = 0;
+    padInfo[0] = 1; padInfo[1] = g.index; padInfo[2] = na; padInfo[3] = nb;
+  }
   const connected = padInfo[0];
   if (calib.on && connected) {
     for (let i = 0; i < MAX_AXES; i++) {
@@ -236,17 +233,21 @@ export function poll(manualThrottle) {
   }
   for (let s = 0; s < 4; s++) {
     if (!connected) { gp[s] = 0; continue; }
-    const ai = cfgI[C_MAP + s];
-    let x = 0;
-    if (ai >= 0 && ai < MAX_AXES) {
-      // calibrated range, centre = its midpoint
-      const lo = cfgF[F_AMIN + ai], hi = cfgF[F_AMAX + ai], half = (hi - lo) * 0.5;
-      x = half < 1e-3 ? 0 : (axes[ai] - (lo + hi) * 0.5) / half;
-      x = x < -1 ? -1 : x > 1 ? 1 : x;
-    }
-    if (cfgI[C_INV + s]) x = -x;
-    gp[s] = x;
+    // calibrated range, centre = its midpoint; an unmapped axis or an empty range reads 0 (selected by multiplying,
+    // not by a local that is either 0 or a double: V8 boxes such a phi)
+    const ai = cfgI[C_MAP + s], ok = ai >= 0 && ai < MAX_AXES ? 1 : 0, aj = ok ? ai : 0;
+    const lo = cfgF[F_AMIN + aj], hi = cfgF[F_AMAX + aj], half = (hi - lo) * 0.5;
+    const v = Math.max(-1, Math.min(1, (axes[aj] - (lo + hi) * 0.5) / Math.max(half, 1e-3))) * (half < 1e-3 ? 0 : ok);
+    gp[s] = cfgI[C_INV + s] ? -v : v;
   }
+}
+
+// read everything once per frame. manualThrottle: throttle stick is absolute (Angle/Acro), so the keyboard
+// throttle key ratchets instead of springing back.
+export function poll(manualThrottle) {
+  const dt = ARG[0];
+  pollPad();
+  const connected = padInfo[0];
 
   // keyboard sticks: spring-centred analog sticks. Holding a key moves the stick out at a finite rate (a tap gives a
   // small deflection, holding reaches full in ~0.2-0.3 s), letting go springs it back to centre; reversing is
@@ -284,7 +285,7 @@ export function poll(manualThrottle) {
       if (s === thrAxis && manualThrottle && !connected) x = kbThr[0];
       else x += kb[s];
     }
-    phys[s] = x < -1 ? -1 : x > 1 ? 1 : x;
+    phys[s] = Math.max(-1, Math.min(1, x));
   }
   xrFlag[0] = 0;
 
