@@ -167,7 +167,7 @@ fn propR(five: bool) -> f32 { return select(0.066, 0.0635, five); }
   let R = propR(five) * 1.04;
   let l = QUAD[vi];
   let b = motorPos(ii, five) + vec3f(l.x * R, 0.0, l.y * R);
-  let wp = U.drone.xyz + qrot(U.dq, b);
+  let wp = U.drone.xyz + qrot(U.dq, b * max(U.drone.w, 1.0));
   o.pos = toClip(wp);
   if (U.drone.w < 0.5) { o.pos = vec4f(0.0); }
   o.lp = l * 1.04; o.wp = wp; o.mi = ii;
@@ -245,7 +245,7 @@ struct LOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1
   var b: vec3f;
   if (five) { b = vec3f(sx * 0.050, -0.030, select(0.050, -0.050, front)); }
   else { b = vec3f(sx * 0.070, select(-0.017, 0.004, front), select(0.070, -0.070, front)); }
-  let c = U.drone.xyz + qrot(U.dq, b);
+  let c = U.drone.xyz + qrot(U.dq, b * max(U.drone.w, 1.0));
   let d = length(c - VW.cam.xyz);
   // occlusion: test the light centre against the scene (max of 5 taps survives MSAA-averaged edges)
   let cc = toClip(c);

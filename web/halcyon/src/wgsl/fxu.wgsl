@@ -1,7 +1,7 @@
 // fxu.wgsl: the per-frame drone / effects uniform shared by drone.wgsl (opaque pass) and fx.wgsl (effects pass).
 
 struct FxU {
-  drone: vec4f,   // drone position xyz, visible (0 hidden in FPV)
+  drone: vec4f,   // drone position xyz, visible (0 hidden in FPV; > 1: drawn that much larger, line of sight)
   dq: vec4f,      // drone attitude quaternion (body -> world)
   motors: vec4f,  // motor levels m0..m3 (Betaflight order RR FR RL FL)
   props: vec4f,   // prop blade angles (rad)

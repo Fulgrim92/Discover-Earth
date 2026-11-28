@@ -19,7 +19,7 @@ struct VOut {
   let bp = vec3f(MESH[o], MESH[o + 1u], MESH[o + 2u]);
   let bn = vec3f(MESH[o + 3u], MESH[o + 4u], MESH[o + 5u]);
   var r: VOut;
-  r.wp = U.drone.xyz + qrot(U.dq, bp);
+  r.wp = U.drone.xyz + qrot(U.dq, bp * max(U.drone.w, 1.0)); // drone.w: visible x line-of-sight enlargement (fx/drone.js)
   r.n = qrot(U.dq, bn);
   r.bp = bp;
   r.mat = u32(MESH[o + 6u]);

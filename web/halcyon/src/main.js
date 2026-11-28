@@ -572,7 +572,7 @@ function prepareFrame() {
   if (sim) { fr[FO.dw] = sim.drone[0]; fr[FO.dw + 1] = sim.drone[2]; fr[FO.dw + 2] = sim.info[0]; fr[FO.dw + 3] = sim.info[22] * (OFF & OFF_DRONE ? 0 : 1); }
   else { fr[FO.dw + 3] = 0; }
   if (sim) {
-    drone.update(sim, sim.cameraMode === 0 || OFF & OFF_DRONE ? 0 : 1, OFF & OFF_DRONE ? 0 : 1);
+    drone.update(sim, sim.cameraMode === 0 || OFF & OFF_DRONE ? 0 : 1, OFF & OFF_DRONE ? 0 : 1, XR.state === 4);
     rings.update(sim);
     if (OFF & OFF_RINGS) rings.hide();
   }

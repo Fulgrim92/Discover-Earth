@@ -98,7 +98,9 @@ reflects, and a reason to fly low **and** a reason to fly high.
 
 Tone mapping: scene-referred linear HDR -> exposure per realm (blended) -> a filmic curve that keeps saturation
 (AgX-like base with a punchy look, or Khronos PBR Neutral with a soft shoulder; compare both by render) -> gentle
-per-realm grade (lift/gamma/gain tint) -> blue-noise dither. Bloom is wide and subtle (threshold-free, energy
+per-realm grade (lift/gamma/gain tint) -> blue-noise dither. Chosen by render (2026-11-28): AgX in every realm
+(G0.w = 1) with a camera look of 1.12x saturation and a 1.06 power, the response of a drone camera in its normal
+colour profile; the old punchy look (1.25x, 1.12, mixed 40 % with Neutral) turned turf lime and lagoons neon. Bloom is wide and subtle (threshold-free, energy
 conserving, ~4% mix) except emissives, which are allowed to sing.
 
 ## 6. Rendering architecture
@@ -151,8 +153,10 @@ diameters, vortex ring state in a fast straight descent, gentle realm-set wind w
 | **Acro** | Rate mode, no self-levelling, Betaflight "actual" rates (centre 70, max 670 deg/s, expo 0.3 default), 25 deg camera uptilt | Left: throttle, yaw rate. Right: pitch/roll rate |
 
 Mode 2 by default; modes 1, 3, 4 selectable. Deadband, expo. Inputs: Gamepad API (pads and USB transmitters, axis
-mapping screen), XR controllers, keyboard (WASD + arrows) as a fallback. Cameras: FPV, chase, line-of-sight (pilot
-on the ground, auto-zoom so the drone stays readable). Crash: tumble, 1.5 s, respawn at the last safe hover. A
+mapping screen), XR controllers, keyboard (WASD + arrows) as a fallback. Cameras: FPV, chase (rises over the grass and
+looks down on the drone near the ground), line-of-sight (pilot on the ground, auto-zoom so the drone stays
+readable; on a screen the view steps back so it never looks up more than 30 deg and frames the horizon under the
+drone, and a far drone is drawn up to 6x larger, like a flight simulator's model enlargement). Crash: tumble, 1.5 s, respawn at the last safe hover. A
 **boost/transit** hold (GPS mode only) raises max speed to 120 m/s for crossing realms; number keys jump to realms.
 
 Practice layer: **light rings**. A ribbon of rings leads from each realm centre through its best lines (valley
