@@ -195,14 +195,14 @@ export function update(sim, visible, shadow, inXR) {
   const u = FX.u, d = sim.drone, dt = CLK[C_DT], timeS = CLK[C_TIME];
   const five = sim.flightMode === 2 ? 1 : 0;
   // line of sight on a screen: an eye resolves the 30 cm airframe (and its lights) at 100 m or more, a 1080p frame
-  // does not (a few pixels). Like the model enlargement of flight simulators, the drone is drawn up to 6x larger
-  // when it would cover under ~2.2 % of the frame height, so it stays a readable shape, not a dot (the sim and its
+  // does not (a few pixels). Like the model enlargement of flight simulators, the drone is drawn up to 8x larger
+  // when it would cover under ~3 % of the frame height, so it stays a readable shape, not a dot (the sim and its
   // shadow keep the true size; FPV, chase and VR are untouched: visible = 1 there)
   let scale = 1;
   if (visible > 0 && sim.cameraMode === 2 && !inXR) {
     const c = sim.cam, dx = d[0] - c[0], dy = d[1] - c[1], dz = d[2] - c[2];
     const frac = 0.3 / (Math.sqrt(dx * dx + dy * dy + dz * dz) * 2 * Math.tan(0.5 * c[7]) + 1e-3);
-    scale = Math.min(6, Math.max(1, 0.022 / frac));
+    scale = Math.min(8, Math.max(1, 0.03 / frac));
   }
   u[FXO.drone] = d[0]; u[FXO.drone + 1] = d[1]; u[FXO.drone + 2] = d[2]; u[FXO.drone + 3] = visible * scale;
   u[FXO.dq] = d[3]; u[FXO.dq + 1] = d[4]; u[FXO.dq + 2] = d[5]; u[FXO.dq + 3] = d[6];

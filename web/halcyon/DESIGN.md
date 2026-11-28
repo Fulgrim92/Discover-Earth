@@ -156,7 +156,7 @@ Mode 2 by default; modes 1, 3, 4 selectable. Deadband, expo. Inputs: Gamepad API
 mapping screen), XR controllers, keyboard (WASD + arrows) as a fallback. Cameras: FPV, chase (rises over the grass and
 looks down on the drone near the ground), line-of-sight (pilot on the ground, auto-zoom so the drone stays
 readable; on a screen the view steps back so it never looks up more than 30 deg and frames the horizon under the
-drone, and a far drone is drawn up to 6x larger, like a flight simulator's model enlargement). Crash: tumble, 1.5 s, respawn at the last safe hover. A
+drone, and a far drone is drawn up to 8x larger, like a flight simulator's model enlargement). Crash: tumble, 1.5 s, respawn at the last safe hover. A
 **boost/transit** hold (GPS mode only) raises max speed to 120 m/s for crossing realms; number keys jump to realms.
 
 Practice layer: **light rings**. A ribbon of rings leads from each realm centre through its best lines (valley
