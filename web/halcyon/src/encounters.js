@@ -271,7 +271,8 @@ function prepare(rare, n) {
   ST[12] = t + 40 + 50 * (ih(sd, n + 1, 0xc0) & 1023) / 1023;
   ST[13] = t + 300 + 180 * (ih(sd, n + 1, 0xa7) & 1023) / 1023;
   ST[14] = t + 5; ST[15] = t + 8;
-  return ty > 0 && sok === 1 && t + PC[ty * 3 + 1] > ST[8] ? 1 : 0;
+  const late = t + PC[ty * 3 + 1] > ST[8] ? 1 : 0; // (read every frame, also for ty 0: a first-seen load deoptimises)
+  return ty > 0 && sok === 1 && late === 1 ? 1 : 0;
 }
 
 // CUE: the most recent active slot's type, place and phase; seq bumps on a new event or a new phase
