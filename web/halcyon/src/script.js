@@ -7,11 +7,16 @@
 // yaw, right = roll + pitch, up/right positive). In Angle/Acro, ly is relative to the hover stick (0 = hover).
 // Thumbs move at a finite speed (STICK_RATE, or r per segment), so changes are smooth like a real pilot's.
 // auto: 1 = GPS autopilot through the light rings, 2 = GPS transit toward the compass target (the nearest
-// unvisited realm). Optional per segment: fm (flight mode), cam (camera mode), sport, boost, jump (realm id).
+// unvisited realm). Optional per segment: fm (flight mode), cam (camera mode), sport, boost, jump (realm id),
+// land: 1 (put the drone down on the surface, motors stopped), kb: a string of held keys ('w', 's', 'a', 'd',
+// 'u' 'n' 'l' 'r' for the arrows up / down / left / right, 'f' for Shift = fine): the segment drives the
+// keyboard path (input.js analog key model) instead of the sticks, exactly as a pilot's fingers would.
 import { CLK, C_DT } from './clock.js';
 
-const STRIDE = 13;
-const K_T = 0, K_LX = 1, K_LY = 2, K_RX = 3, K_RY = 4, K_AUTO = 5, K_FM = 6, K_CAM = 7, K_SPORT = 8, K_BOOST = 9, K_JUMP = 10, K_END = 11, K_RATE = 12;
+const STRIDE = 15;
+const K_T = 0, K_LX = 1, K_LY = 2, K_RX = 3, K_RY = 4, K_AUTO = 5, K_FM = 6, K_CAM = 7, K_SPORT = 8, K_BOOST = 9, K_JUMP = 10, K_END = 11, K_RATE = 12,
+  K_KB = 13, K_LAND = 14;
+const KB_KEYS = 'wsadunlrf'; // bit i = input.js keys[i] (W S A D Up Down Left Right Shift)
 const STICK_RATE = 3.0; // stick units per second
 
 const GPS = 0, ANGLE = 1, ACRO = 2;
@@ -97,6 +102,23 @@ SCRIPTS.drift = [
   { d: 90, s: [0, 0, 0, 1], boost: 1 },
 ];
 
+// vertical: the ascend / descend review flight, flown on the keyboard (GPS): land at Home, spool up and take off
+// (auto hover at 1.2 m in ground effect), climb in Sport to ~120 m, stop, a descending glide forward (clean
+// air), a straight fast descent into the vortex ring (buffet), then Normal and down to a landing in line of sight
+SCRIPTS.vertical = [
+  { d: 1.5, s: [0, 0, 0, 0], fm: GPS, cam: CHASE, sport: 0, land: 1, kb: '' },
+  { d: 0.7, kb: 'w' },
+  { d: 3.3, kb: '' },
+  { d: 17.6, kb: 'w', sport: 1 },
+  { d: 3.0, kb: '' },
+  { d: 6.0, kb: 'su' },
+  { d: 2.0, kb: '' },
+  { d: 10.0, kb: 's' },
+  { d: 2.0, kb: '', sport: 0, cam: LOS },
+  { d: 26.0, kb: 's' },
+  { d: 1.5, kb: '' },
+];
+
 // a tour of every camera and mode, used by tools/play.mjs for the overview sheet
 SCRIPTS.tour = [].concat(
   SCRIPTS.gps.slice(0, 4),
@@ -122,11 +144,15 @@ export function createPlayer(sim, name) {
     K[o + K_BOOST] = g.boost === undefined ? -1 : g.boost;
     K[o + K_JUMP] = g.jump === undefined ? -1 : g.jump;
     K[o + K_RATE] = g.r || STICK_RATE;
+    let kbm = -1;
+    if (typeof g.kb === 'string') { kbm = 0; for (const ch of g.kb) { const b = KB_KEYS.indexOf(ch); if (b >= 0) kbm |= 1 << b; } }
+    K[o + K_KB] = kbm;
+    K[o + K_LAND] = g.land ? 1 : 0;
     t += g.d;
     K[o + K_END] = t;
   }
   K[n * STRIDE + K_T] = t;
-  const R = sim._dbg.R, XR = sim._dbg.IN.xr, XRF = sim._dbg.IN.xrFlag;
+  const R = sim._dbg.R, XR = sim._dbg.IN.xr, XRF = sim._dbg.IN.xrFlag, KEYS = sim._dbg.IN.keys;
   const S = new Float64Array(8); // time, current key, stick state x4, dt of this update
   const tgt = new Float64Array(4);
   const P = {
@@ -147,6 +173,7 @@ export function createPlayer(sim, name) {
         if (K[o + K_CAM] >= 0) sim.cameraMode = K[o + K_CAM] | 0;
         if (K[o + K_SPORT] >= 0) sim.sport = K[o + K_SPORT] | 0;
         if (K[o + K_BOOST] >= 0) sim.boost = K[o + K_BOOST] | 0;
+        if (K[o + K_LAND] > 0) sim.placeOnGround();
       }
       S[1] = k;
       if (now >= t) P.done = 1;
@@ -162,6 +189,15 @@ export function createPlayer(sim, name) {
         const d = tgt[j] - S[2 + j];
         S[2 + j] += d > st ? st : d < -st ? -st : d;
       }
+      // keyboard segment: hold the keys, leave the sticks alone (input.js turns keys into stick motion)
+      const kbm = P.done ? 0 : K[o + K_KB];
+      if (kbm >= 0) {
+        for (let b = 0; b < 9; b++) KEYS[b] = (kbm >> b) & 1;
+        S[2] = 0; S[3] = 0; S[4] = 0; S[5] = 0; S[7] = 1;
+        S[0] = now + S[6];
+        return;
+      }
+      if (S[7] > 0) { for (let b = 0; b < 9; b++) KEYS[b] = 0; S[7] = 0; }
       // manual-throttle modes: ly is relative to the hover stick
       let ly = S[3];
       if (sim.flightMode !== 0) { ly += sim.info[14] * 2 - 1; ly = ly < -1 ? -1 : ly > 1 ? 1 : ly; }
@@ -187,6 +223,7 @@ export function simState(sim, p) {
   return {
     t: p ? p.time() : 0, fm: sim.flightMode, cam: sim.cameraMode, pos: [d[0], d[1], d[2]], agl: i[0], spd: i[2], vz: i[3],
     tilt: Math.acos(Math.max(-1, Math.min(1, up))) * 180 / Math.PI, thr: d[14], rings: i[12], crashes: i[13], realm: i[11],
+    home: i[21], vrs: i[20], wash: i[22], vref: i[25], landed: i[5], stick: sim._dbg.IN.phys[1],
   };
 }
 

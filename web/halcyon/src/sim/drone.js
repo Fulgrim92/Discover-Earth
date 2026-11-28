@@ -66,8 +66,8 @@ export const GPS = {
   att: 9, attYaw: 4, rateMax: 4.5,
   // vertical reference model (jerk-limited): how fast the commanded climb rate itself may change. A real camera
   // drone takes ~0.4-0.5 s to reach its climb rate and brakes a climb a little softer than it starts one
-  azUpN: 11, azUpS: 14, azDnN: 7.5, azDnS: 9.5, // m/s^2: push up (start a climb, brake a descent) / let go down
-  jerk: 110,                                     // m/s^3
+  azUpN: 13, azUpS: 16, azDnN: 7.5, azDnS: 9.5, // m/s^2: push up (start a climb, brake a descent) / let go down
+  jerk: 140,                                     // m/s^3
   kref: 5.5,                                     // 1/s: the reference's final approach to the stick rate
   tkoAgl: 1.2,                                   // m: a takeoff climbs at least this high, then holds
   spool: 0.45,                                   // s: motor spool-up on the ground before the drone lifts
@@ -523,7 +523,7 @@ export function substep() {
   const mu = Math.sqrt(ex0 * ex0 + ey0 * ey0 + ez0 * ez0) / vi, sd = -vax / vi;
   let wr = (sd - 0.9) / 0.5; wr = wr < 0 ? 0 : wr > 1 ? 1 : wr * wr * (3 - 2 * wr);          // onset 0.9..1.4 vi
   let wo = (sd - 1.9) / 0.6; wo = wo < 0 ? 1 : wo > 1 ? 0 : 1 - wo * wo * (3 - 2 * wo);      // windmill brake past 2.5 vi
-  let wm = (mu - 0.3) / 0.45; wm = wm < 0 ? 1 : wm > 1 ? 0 : 1 - wm * wm * (3 - 2 * wm);    // edgewise air blows it away
+  let wm = (mu - 0.45) / 0.55; wm = wm < 0 ? 1 : wm > 1 ? 0 : 1 - wm * wm * (3 - 2 * wm);   // edgewise air (~vi) blows it away
   const vrsT = st.crashed ? 0 : wr * wo * wm;
   S[S_VRS] += (vrsT - S[S_VRS]) * (vrsT > S[S_VRS] ? h / 0.35 : h / 0.2); // the ring takes a moment to build
   // turbulence: seeded value noise in time (two octaves per axis), shared by the vortex ring and the recirculating

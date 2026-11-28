@@ -38,7 +38,9 @@ export const kbRaw = new Float32Array(4);              // keyboard sticks before
 export const KB_RISE = new Float32Array([1 / 0.28, 1 / 0.22, 1 / 0.26, 1 / 0.26]);
 export const KB_THR = new Float32Array([1 / 0.2, 1 / 0.13]); // throttle stick: rise 0.2 s, release 0.13 s
 export const KB_FINE = 0.35;                                 // Shift: precision, the keys only reach 35 % stick
-const KB_TAU = 0.035;                                        // s: the thumb's own smoothing (an analog corner)
+const KB_TAU = 0.035;
+const KB_REL = new Float32Array([6.5, 12]);                  // spring back (non-throttle sticks), reversal
+const KBW = new Float64Array(5);                             // per-poll scratch: throw, rate scale, rise, release, reverse                                        // s: the thumb's own smoothing (an analog corner)
 export const kbPress = new Uint8Array(N_ACT);
 export const kbHeld = new Uint8Array(N_ACT);
 const padHeld = new Uint8Array(N_ACT);
@@ -252,22 +254,26 @@ export function poll(manualThrottle) {
   // way a thumb does, so the drone never sees a step.
   const mode = cfgI[C_STICKMODE] - 1;
   const thrAxis = MODEMAP[mode * 4];
+  // (rates come from typed arrays and clamps use Math.min/max: a phi of a constant and a double boxes in V8)
   const fine = keys[8], kf = 1 - Math.exp(-dt / KB_TAU);
+  KBW[0] = fine ? KB_FINE : 1; KBW[1] = fine ? 0.6 : 1;
   for (let s = 0; s < 4; s++) {
     const pos = s === LX ? keys[3] : s === LY ? keys[0] : s === RX ? keys[7] : keys[4];
     const neg = s === LX ? keys[2] : s === LY ? keys[1] : s === RX ? keys[6] : keys[5];
-    const t = pos - neg, tg = fine ? t * KB_FINE : t, cur = kbRaw[s];
+    const t = pos - neg, cur = kbRaw[s];
+    const tg = t * KBW[0];
     const isThr = s === thrAxis;
-    const rise = (isThr ? KB_THR[0] : KB_RISE[s]) * (fine ? 0.6 : 1);
-    const rate = t === 0 ? (isThr ? KB_THR[1] : 6.5) : cur * t < 0 ? 12 : rise, d = tg - cur, st = rate * dt;
-    kbRaw[s] = d > st ? cur + st : d < -st ? cur - st : tg;
+    KBW[2] = isThr ? KB_THR[0] : KB_RISE[s]; KBW[3] = isThr ? KB_THR[1] : KB_REL[0];
+    const ri = t === 0 ? 3 : cur * t < 0 ? 4 : 2; // release, reverse, rise
+    KBW[4] = KB_REL[1]; KBW[2] *= KBW[1];
+    const st = KBW[ri] * dt, d = tg - cur;
+    kbRaw[s] = Math.max(cur - st, Math.min(cur + st, tg));
     kb[s] += (kbRaw[s] - kb[s]) * kf;
   }
   // manual throttle from the keyboard: deflection around the hover centre (0 on the ground before lift-off)
   const kd = kb[thrAxis], hov = KBT[0] * (1 - KBT[1]);
-  let kAbs = kd > 0 ? hov + kd * (1 - hov) : hov + kd * hov;
-  kAbs = kAbs < 0 ? 0 : kAbs > 1 ? 1 : kAbs;
-  kbThr[0] = kAbs * 2 - 1;
+  const kAbs = hov + Math.max(kd, 0) * (1 - hov) + Math.min(kd, 0) * hov;
+  kbThr[0] = Math.max(0, Math.min(1, kAbs)) * 2 - 1;
 
   for (let s = 0; s < 4; s++) {
     let x;

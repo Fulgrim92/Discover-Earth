@@ -357,7 +357,9 @@ async function init() {
   initCamera();
 
   if (USE_SIM) {
-    const sim = createSim(world, { hud: P.hud ? undefined : false, help: false });
+    // wind=speed,dir[,gust]: fixed wind instead of the realm table (captures, e.g. calm air for the vortex ring)
+    const WQ = Q.has('wind') ? Q.get('wind').split(',').map(parseFloat) : null;
+    const sim = createSim(world, { hud: P.hud ? undefined : false, help: false, wind: WQ && WQ.length >= 2 ? WQ : undefined });
     R.sim = sim;
     if (P.realm >= 0 && !STATIC) sim.jumpToRealm(P.realm);
     if (Q.has('fm')) sim.flightMode = num('fm', 0) | 0;

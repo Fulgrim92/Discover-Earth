@@ -10,15 +10,20 @@ const DEST = REALMS.map((n) => 'to ' + n);
 const STATUS = ['', 'crashed', 'transit', 'landed', 'all realms visited'];
 
 const H = {
-  root: null, mode: null, tele: null, spd: null, agl: null, compName: null, compDist: null, comp: null, compText: null, status: null, rings: null, help: null,
+  root: null, mode: null, tele: null, spd: null, agl: null, vs: null, home: null, tape: null,
+  hsStr: null, vsStr: null, homeStr: null, tapeStr: null, compName: null, compDist: null, comp: null, compText: null, status: null, rings: null, help: null,
   sl: null, sr: null, cl: null, cr: null, cc: null, ccx: null,
   modeStr: null, speedStr: null, aglStr: null, distStr: null, ringStr: null,
 };
-const last = new Int32Array(16).fill(-999);
+const last = new Int32Array(20).fill(-999);
 const T = new Float64Array(4); // timer, visible, dpr, helpShown
 export const visible = new Uint8Array(1);
 
 const SZ = 76; // stick box CSS px
+const VS_MAX = 300;                    // vertical speed strings: -30.0 .. 30.0 m/s in tenths
+const HOME_MIN = 999, HOME_MAX = 4000; // height above take-off strings, metres
+const TAPE_W = 46, TAPE_H = 150, TAPE_PPM = 6, TAPE_VS = 7; // tape: px, px per metre, m/s at the bar's end
+const TAPE_LMIN = 100, TAPE_LMAX = 400; // tape labels every 10 m: -1000 .. 4000 m
 
 // help: false skips the centred key help (the page shows its own start overlay)
 export function attach(canvas, show, help) {
@@ -34,7 +39,9 @@ export function attach(canvas, show, help) {
   H.tele = el('left:50%;bottom:18px;transform:translateX(-50%);text-align:center;font-size:15px');
   H.compText = el('left:0;right:0;top:30px;text-align:center;font-size:11px');
   const span = (p, css) => { const d = document.createElement('span'); d.style.cssText = css; p.appendChild(d); return d; };
-  H.spd = span(H.tele, ''); H.agl = span(H.tele, 'margin-left:2.2em');
+  // DJI Fly style telemetry: horizontal speed, vertical speed with its arrow, height above take-off, above ground
+  H.spd = span(H.tele, ''); H.vs = span(H.tele, 'margin-left:2.2em'); H.home = span(H.tele, 'margin-left:2.2em');
+  H.agl = span(H.tele, 'margin-left:2.2em');
   H.compName = span(H.compText, ''); H.compDist = span(H.compText, 'margin-left:1em');
   const dpr = Math.min(2, (globalThis.devicePixelRatio || 1));
   T[2] = dpr;
@@ -46,6 +53,9 @@ export function attach(canvas, show, help) {
   H.cl = cv('left:18px;bottom:16px', SZ, SZ);
   H.cr = cv('right:18px;bottom:16px', SZ, SZ);
   H.ccx = cv('left:50%;top:12px;margin-left:-90px', 180, 16);
+  // altitude tape (height above take-off, 6 px per metre, scrolling) with the climb-rate bar beside it
+  H.tape = cv('right:22px;top:50%;margin-top:-' + (TAPE_H >> 1) + 'px', TAPE_W, TAPE_H);
+  H.tape.font = '500 10px system-ui,-apple-system,"Segoe UI",sans-serif'; H.tape.textAlign = 'right';
   H.help = el('left:50%;top:50%;transform:translate(-50%,-50%);text-align:left;font-size:14px;line-height:1.7;' +
     'transition:opacity 1.5s ease;opacity:' + (help === false ? '0' : '1'));
   H.help.textContent =
@@ -66,7 +76,15 @@ export function attach(canvas, show, help) {
     H.modeStr.push(FLIGHT[f] + sub + '   ' + CAMS[c]);
   }
   H.speedStr = []; H.aglStr = [];
-  for (let i = 0; i <= 999; i++) { H.speedStr.push(i + ' m/s'); H.aglStr.push(i + ' m'); }
+  for (let i = 0; i <= 999; i++) { H.speedStr.push('h.s ' + i + ' m/s'); H.aglStr.push('agl ' + i + ' m'); }
+  H.hsStr = [];
+  for (let i = 0; i <= 300; i++) H.hsStr.push('h.s ' + (i / 10).toFixed(1) + ' m/s');
+  H.vsStr = [];
+  for (let i = -VS_MAX; i <= VS_MAX; i++) H.vsStr.push('v.s ' + (i > 0 ? '\u2191 ' : i < 0 ? '\u2193 ' : '') + (Math.abs(i) / 10).toFixed(1) + ' m/s');
+  H.homeStr = [];
+  for (let i = -HOME_MIN; i <= HOME_MAX; i++) H.homeStr.push('h ' + i + ' m');
+  H.tapeStr = [];
+  for (let i = -TAPE_LMIN; i <= TAPE_LMAX; i++) H.tapeStr.push(String(i * 10));
   H.distStr = [];
   for (let i = 0; i <= 300; i++) H.distStr.push((i / 10).toFixed(1) + ' km');
   H.ringStr = [];
@@ -108,7 +126,33 @@ function drawCompass(x, has) {
   c.fillRect(x - 1, 2, 2, 12);
 }
 
-export const ARG = new Float64Array(6); // [dt, speed m/s, height above ground m, distance km, compass rel rad]
+// the tape: off = height above take-off in tape pixels (integer), vb = climb-rate bar in pixels (integer, + up)
+function drawTape(off, vb) {
+  const c = H.tape, W = TAPE_W, Hh = TAPE_H, mid = TAPE_H >> 1;
+  c.clearRect(0, 0, W, Hh);
+  // ticks: one per metre, longer every 5 m, labelled every 10 m; the metre under the centre line is off / PPM
+  c.fillStyle = 'rgba(255,255,255,0.4)';
+  const m0 = Math.floor((off - mid) / TAPE_PPM), m1 = Math.ceil((off + mid) / TAPE_PPM);
+  for (let mm = m0; mm <= m1; mm++) {
+    const y = mid - (mm * TAPE_PPM - off);
+    if (y < 1 || y > Hh - 2) continue;
+    const ten = mm % 10 === 0, five = mm % 5 === 0;
+    c.fillRect(W - (ten ? 14 : five ? 10 : 6), y, ten ? 14 : five ? 10 : 6, 1);
+    if (ten) {
+      const li = (mm / 10) | 0;
+      if (li >= -TAPE_LMIN && li <= TAPE_LMAX && y > 8 && y < Hh - 4) c.fillText(H.tapeStr[li + TAPE_LMIN], W - 16, y + 4);
+    }
+  }
+  // centre index and the climb-rate bar from it (up = climbing)
+  c.fillStyle = 'rgba(255,255,255,0.85)';
+  c.fillRect(W - 20, mid, 20, 1);
+  if (vb > 0) c.fillRect(2, mid - vb, 3, vb);
+  else if (vb < 0) c.fillRect(2, mid, 3, -vb);
+  c.fillStyle = 'rgba(255,255,255,0.3)';
+  c.fillRect(1, mid - 70, 5, 1); c.fillRect(1, mid + 70, 5, 1);
+}
+
+export const ARG = new Float64Array(8); // [dt, speed m/s, height above ground m, distance km, compass rel rad, vertical speed m/s, height above take-off m]
 
 // per frame. phys: physical sticks [LX, LY, RX, RY]
 export function update(phys, flight, sport, cam, status, realm, rings) {
@@ -122,18 +166,24 @@ export function update(phys, flight, sport, cam, status, realm, rings) {
   let cx = 90 - rel / (Math.PI * 0.5) * 80;
   cx = (cx < 10 ? 10 : cx > 170 ? 170 : cx) | 0;
   if (cx !== last[10] || realm !== last[11]) { last[10] = cx; last[11] = realm; drawCompass(cx, realm >= 0); }
+  // tape: every frame it moves a pixel (the climb you see in the picture, read off the side)
+  const vz = ARG[5], home = ARG[6];
+  let ho = Math.round(home * TAPE_PPM); if (ho > 4000 * TAPE_PPM) ho = 4000 * TAPE_PPM; if (ho < -999 * TAPE_PPM) ho = -999 * TAPE_PPM;
+  let vb = Math.round(vz / TAPE_VS * 70); if (vb > 70) vb = 70; if (vb < -70) vb = -70;
+  if (ho !== last[12] || vb !== last[13]) { last[12] = ho; last[13] = vb; drawTape(ho, vb); }
   T[0] += dt;
   if (T[0] < 0.25) return;
   T[0] = 0;
   const mi = (flight * 2 + (sport ? 1 : 0)) * 3 + cam;
   if (mi !== last[0]) { last[0] = mi; H.mode.textContent = H.modeStr[mi]; }
-  let s = Math.round(speed); if (s > 999) s = 999; if (s < 0) s = 0;
+  let s = Math.round(speed * 10); if (s > 9990) s = 9990; if (s < 0) s = 0;
   let a = Math.round(agl); if (a > 999) a = 999; if (a < 0) a = 0;
-  if (s !== last[1] || a !== last[2]) {
-    last[1] = s; last[2] = a;
-    H.spd.textContent = H.speedStr[s];
-    H.agl.textContent = H.aglStr[a];
-  }
+  if (s !== last[1]) { last[1] = s; H.spd.textContent = s <= 300 ? H.hsStr[s] : H.speedStr[(s / 10) | 0]; }
+  if (a !== last[2]) { last[2] = a; H.agl.textContent = H.aglStr[a]; }
+  let v = Math.round(vz * 10); if (v > VS_MAX) v = VS_MAX; if (v < -VS_MAX) v = -VS_MAX;
+  if (v !== last[14]) { last[14] = v; H.vs.textContent = H.vsStr[v + VS_MAX]; }
+  let hh = Math.round(home); if (hh > HOME_MAX) hh = HOME_MAX; if (hh < -HOME_MIN) hh = -HOME_MIN;
+  if (hh !== last[15]) { last[15] = hh; H.home.textContent = H.homeStr[hh + HOME_MIN]; }
   if (status !== last[3]) { last[3] = status; H.status.textContent = STATUS[status]; }
   let d = Math.round(distKm * 10); if (d > 300) d = 300;
   const ck = realm < 0 ? -1 : realm * 1000 + d;

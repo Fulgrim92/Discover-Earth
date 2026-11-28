@@ -16,11 +16,17 @@ export const UPTILT_ACRO = 25 * DEG, UPTILT_ANGLE = 10 * DEG;
 export const EYE = 1.7;             // pilot eye height in line of sight
 export const LOS_REANCHOR = 300;    // m: beyond this the pilot walks up to 40 m behind the drone
 
-export const ARG = new Float64Array(4); // [dt, gimbal pitch (rad)] for update(); [x, z, yaw] for anchorPilot()
+// update(): [dt, gimbal pitch (rad), -, -, drone vertical acceleration (m/s^2), vortex-ring buffet -1..1];
+// anchorPilot(): [x, z, yaw]
+export const ARG = new Float64Array(6);
 export const pilot = new Float64Array(3); // line-of-sight eye position (world)
 const chaseOff = new Float64Array(3);
 const S = new Float64Array(16);
-const S_CHASEYAW = 0, S_INIT = 1, S_LOSFOV = 2, S_PSI = 3, S_ANG = 4;
+const S_CHASEYAW = 0, S_INIT = 1, S_LOSFOV = 2, S_PSI = 3, S_ANG = 4, S_CY = 5, S_CVY = 6, S_GB = 7, S_GBV = 8, S_AZF = 9, S_GANG = 10;
+// S_CY/S_CVY: chase camera height and its vertical speed (spring-damper); S_GB/S_GBV: gimbal nod (rad) and its rate;
+// S_AZF: the vertical acceleration the gimbal feels (smoothed)
+export const CHASE_W = 4.2, CHASE_Z = 0.72, CHASE_VFF = 0.8; // rad/s, damping ratio, share of the drone's climb fed forward
+export const GIMBAL_W = 14, GIMBAL_Z = 0.45, GIMBAL_K = 0.0011; // the gimbal's nod on vertical acceleration (rad per m/s^2)
 const qa = new Float64Array(4), qb = new Float64Array(4), qc = new Float64Array(4), t3 = new Float64Array(3);
 
 export function init() { S.fill(0); pilot.fill(0); chaseOff.fill(0); }
@@ -47,11 +53,27 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
   if (S[S_INIT] === 0) {
     S[S_CHASEYAW] = psi; S[S_LOSFOV] = 50 * DEG;
     chaseOff[0] = Math.sin(psi) * 3.2; chaseOff[1] = 1.0; chaseOff[2] = Math.cos(psi) * 3.2;
+    S[S_CY] = rp[1] + (flightMode === 2 ? 0.8 : 1.0); S[S_CVY] = vel[1]; S[S_GB] = 0; S[S_GBV] = 0; S[S_AZF] = 0;
     S[S_INIT] = 1;
   }
   let e = psi - S[S_CHASEYAW]; e -= TWO_PI * Math.round(e / TWO_PI);
   let cy = S[S_CHASEYAW] + e * k4; cy -= TWO_PI * Math.round(cy / TWO_PI);
   S[S_CHASEYAW] = cy;
+
+  // gimbal: a 3-axis gimbal holds the horizon, but its pitch motor is a stiff spring, not a wall: a hard climb or
+  // brake makes the picture nod a fraction of a degree and settle; the vortex-ring buffet shakes it a little
+  const dts = Math.min(dt, 0.05); // (Math.min, not a ternary: a phi of a constant and a typed-array read boxes)
+  S[S_AZF] += (ARG[4] - S[S_AZF]) * (1 - Math.exp(-30 * dts));
+  const gacc = -GIMBAL_W * GIMBAL_W * (S[S_GB] + GIMBAL_K * S[S_AZF]) - 2 * GIMBAL_Z * GIMBAL_W * S[S_GBV];
+  S[S_GBV] += gacc * dts; S[S_GB] += S[S_GBV] * dts;
+  if (S[S_GB] > 0.03) S[S_GB] = 0.03; else if (S[S_GB] < -0.03) S[S_GB] = -0.03;
+  S[S_GANG] = ARG[1] + S[S_GB] + 0.0025 * ARG[5]; // (computed here, read in the FPV branch: see the note above it)
+  // chase height: spring-damper toward the drone, with most of its climb fed forward, so a punch-out or a drop
+  // shows as the drone moving in the frame before the camera catches up (and a constant climb as a small lead)
+  const cyT = rp[1] + chaseOff[1];
+  const cacc = CHASE_W * CHASE_W * (cyT - S[S_CY]) + 2 * CHASE_Z * CHASE_W * (CHASE_VFF * vel[1] - S[S_CVY]);
+  S[S_CVY] += cacc * dts; S[S_CY] += S[S_CVY] * dts;
+  if (S[S_CY] > cyT + 3) S[S_CY] = cyT + 3; else if (S[S_CY] < cyT - 3) S[S_CY] = cyT - 3;
 
   let px = 0, py = 0, pz = 0;
   if (camMode === CAM_FPV) {
@@ -59,7 +81,7 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
       // 3-axis gimbal: level, follows heading, pitch from the gimbal control
       // = qaxisA(qb, 1, 0, 0, ARG, 1), written out: reached only in FPV, qaxisA was compiled by V8's mid tier with
       // generic Math.sin/cos calls that boxed both results every frame (here the Math calls are inlined)
-      const h = 0.5 * ARG[1], s = Math.sin(h);
+      const h = 0.5 * S[S_GANG], s = Math.sin(h);
       qyawA(qa, S, S_PSI); qb[0] = s; qb[1] = 0 * s; qb[2] = 0 * s; qb[3] = Math.cos(h); qmul(qc, qa, qb);
       out[7] = FOV_GPS;
     } else {
@@ -78,10 +100,10 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
     chaseOff[0] += (Math.sin(cy) * dist - chaseOff[0]) * k6;
     chaseOff[1] += ((flightMode === 2 ? 0.8 : 1.0) - chaseOff[1]) * k6;
     chaseOff[2] += (Math.cos(cy) * dist - chaseOff[2]) * k6;
-    px = rp[0] + chaseOff[0]; py = rp[1] + chaseOff[1]; pz = rp[2] + chaseOff[2];
+    px = rp[0] + chaseOff[0]; py = S[S_CY]; pz = rp[2] + chaseOff[2];
     T.TQ[0] = px; T.TQ[1] = pz; T.query(1);
     const g = (T.TG[0] > 0 ? T.TG[0] : 0) + 0.6;
-    if (py < g) py = g;
+    if (py < g) { py = g; S[S_CY] = g; if (S[S_CVY] < 0) S[S_CVY] = 0; }
     // look a little ahead of the drone along its velocity
     t3[0] = rp[0] + vel[0] * 0.08 - px; t3[1] = rp[1] + 0.25 + vel[1] * 0.04 - py; t3[2] = rp[2] + vel[2] * 0.08 - pz;
     qlook(qc, t3);

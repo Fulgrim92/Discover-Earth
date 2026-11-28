@@ -1,6 +1,7 @@
 // Procedural WebAudio (DESIGN section 8). Every node is created once in start(); update() only sets AudioParams.
 // Motor: two detuned saws (one per diagonal motor pair, so differential thrust is audible as beating) plus a
-// sub square, through a low-pass that opens with thrust. Wind: looped hash noise through a band-pass, level from
+// sub square, through a low-pass that opens with thrust (loudness ~ thrust too). Downwash: low-passed noise that
+// rushes when the drone is low over a surface and throbs (with the motors) in the vortex ring state. Wind: looped hash noise through a band-pass, level from
 // airspeed. Pad: four slow voices that wander over the current realm's scale. Chimes: a pool of four bell voices.
 
 import { hashi, HASH_SCALE } from './qmath.js';
@@ -11,6 +12,7 @@ const A = {
   ctx: null, master: null, comp: null,
   oscA: null, oscB: null, sub: null, motorF: null, motorG: null,
   windSrc: null, windF: null, windG: null,
+  washF: null, washG: null, lfo: null, lfoWash: null, lfoMotor: null, motorAM: null,
   padO: null, padG: null, padF: null, padM: null,
   chO: null, chO2: null, chG: null,
 };
@@ -50,7 +52,10 @@ export function start() {
   const ob = ctx.createOscillator(); ob.type = 'sawtooth'; ob.frequency.value = 120; ob.detune.value = 9;
   const sub = ctx.createOscillator(); sub.type = 'square'; sub.frequency.value = 60;
   const sg = ctx.createGain(); sg.gain.value = 0.25;
-  oa.connect(mf); ob.connect(mf); sub.connect(sg); sg.connect(mf); mf.connect(mg); mg.connect(master);
+  // motorAM: amplitude modulation of the motor sound by the vortex-ring buffet (an LFO into its gain)
+  const am = ctx.createGain(); am.gain.value = 1;
+  oa.connect(mf); ob.connect(mf); sub.connect(sg); sg.connect(mf); mf.connect(mg); mg.connect(am); am.connect(master);
+  A.motorAM = am;
   oa.start(); ob.start(); sub.start();
   A.oscA = oa; A.oscB = ob; A.sub = sub; A.motorF = mf; A.motorG = mg;
 
@@ -65,6 +70,15 @@ export function start() {
   const wg = ctx.createGain(); wg.gain.value = 0;
   ws.connect(wf); wf.connect(wg); wg.connect(master); ws.start();
   A.windSrc = ws; A.windF = wf; A.windG = wg;
+  // downwash: the same noise, low-passed: the rush of prop wash off the ground or water when low, and the
+  // throbbing buffet of the vortex ring state (an LFO of a few Hz on this gain and on the motor's)
+  const xf = ctx.createBiquadFilter(); xf.type = 'lowpass'; xf.Q.value = 0.7; xf.frequency.value = 700;
+  const xg = ctx.createGain(); xg.gain.value = 0;
+  ws.connect(xf); xf.connect(xg); xg.connect(master);
+  const lfo = ctx.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = 6;
+  const lw = ctx.createGain(); lw.gain.value = 0; const lm = ctx.createGain(); lm.gain.value = 0;
+  lfo.connect(lw); lw.connect(xg.gain); lfo.connect(lm); lm.connect(am.gain); lfo.start();
+  A.washF = xf; A.washG = xg; A.lfo = lfo; A.lfoWash = lw; A.lfoMotor = lm;
 
   // pad
   const pf = ctx.createBiquadFilter(); pf.type = 'lowpass'; pf.frequency.value = 900; pf.Q.value = 0.5;
@@ -118,7 +132,7 @@ function noteIx(realm, idx, octave) {
   return ((realm * 8 + idx % n) * 5 + o) | 0;
 }
 
-export const ARG = new Float64Array(2); // [dt, airspeed]
+export const ARG = new Float64Array(6); // [dt, airspeed, height above ground, vortex ring 0..1, downwash 0..1, ground turbulence 0..1]
 
 // m: motor levels 0..1 (Float64Array 4, Betaflight order RR FR RL FL); five: 1 for the 5-inch airframe.
 // AudioParam calls take doubles, so the browser boxes them: that is a platform cost we keep small by
@@ -126,7 +140,7 @@ export const ARG = new Float64Array(2); // [dt, airspeed]
 export function update(m, crashed, realm, five) {
   const ctx = A.ctx;
   if (!ctx) return;
-  const dt = ARG[0], airspeed = ARG[1];
+  const dt = ARG[0], airspeed = ARG[1], agl = ARG[2], vrs = ARG[3], wash = ARG[4], gturb = ARG[5];
   S[S_TICK] += dt;
   if (S[S_TICK] < 1 / 30) return;
   S[S_TICK] = 0;
@@ -137,12 +151,23 @@ export function update(m, crashed, realm, five) {
   A.oscA.frequency.setTargetAtTime(f0 + (f1 - f0) * a, now, 0.02);
   A.oscB.frequency.setTargetAtTime(f0 + (f1 - f0) * b, now, 0.02);
   A.sub.frequency.setTargetAtTime((f0 + (f1 - f0) * mean) * 0.5, now, 0.02);
-  A.motorF.frequency.setTargetAtTime(350 + 4200 * mean * mean + 600 * mean, now, 0.03);
-  A.motorG.gain.setTargetAtTime(mean < 0.02 ? 0 : (five ? 0.05 : 0.035) + 0.2 * mean, now, 0.03);
+  // brightness and loudness follow thrust (~rpm^2): a punch-out opens into a whine, a cut drops to a murmur
+  const th = mean * mean;
+  A.motorF.frequency.setTargetAtTime(350 + 5200 * th + 600 * mean, now, 0.03);
+  A.motorG.gain.setTargetAtTime(mean < 0.02 ? 0 : (five ? 0.04 : 0.028) + 0.09 * mean + 0.2 * th, now, 0.03);
 
   const as = airspeed < 60 ? airspeed : 60;
-  A.windF.frequency.setTargetAtTime(220 + 28 * as, now, 0.1);
-  A.windG.gain.setTargetAtTime(0.004 + 0.3 * (as / 30) * (as / 30) * (crashed ? 0.3 : 1), now, 0.12);
+  // wind: airspeed, plus the open-air hiss that grows with height (gusts are stronger up there too)
+  const hi = agl > 0 ? (agl < 150 ? agl / 150 : 1) : 0;
+  A.windF.frequency.setTargetAtTime(220 + 28 * as - 60 * hi, now, 0.1);
+  A.windG.gain.setTargetAtTime((0.004 + 0.022 * hi + 0.3 * (as / 30) * (as / 30)) * (crashed ? 0.3 : 1), now, 0.12);
+  // downwash rush near the surface, buffet in the vortex ring
+  const wsh = crashed ? 0 : 0.05 * wash + 0.05 * gturb + 0.1 * vrs;
+  A.washG.gain.setTargetAtTime(wsh, now, 0.08);
+  A.washF.frequency.setTargetAtTime(500 + 900 * wash + 500 * vrs, now, 0.1);
+  A.lfo.frequency.setTargetAtTime(4.5 + 4 * vrs + 3 * gturb, now, 0.3);
+  A.lfoWash.gain.setTargetAtTime(wsh * 0.8, now, 0.1);
+  A.lfoMotor.gain.setTargetAtTime(crashed ? 0 : 0.45 * vrs + 0.1 * gturb, now, 0.1);
 
   // pad: one voice moves every few seconds to a note of the realm's mode
   if (realm < 0 || realm > 5) realm = 0;

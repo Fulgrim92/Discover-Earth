@@ -38,7 +38,8 @@ const REALM_WIND = new Float64Array([
 export const INFO_AGL = 0, INFO_AIRSPEED = 1, INFO_GROUNDSPEED = 2, INFO_VZ = 3, INFO_TRANSIT = 4, INFO_LANDED = 5,
   INFO_HEADING = 6, INFO_GIMBAL = 7, INFO_WINDX = 8, INFO_WINDY = 9, INFO_WINDZ = 10, INFO_REALM = 11,
   INFO_RINGS = 12, INFO_CRASHES = 13, INFO_HOVER = 14, INFO_STICKMODE = 15, INFO_TELEPORTS = 16, INFO_TARGET = 17,
-  INFO_COMPASS = 18, INFO_COMPASS_KM = 19, INFO_N = 20;
+  INFO_COMPASS = 18, INFO_COMPASS_KM = 19, INFO_VRS = 20, INFO_HOME = 21, INFO_WASH = 22, INFO_GROUND = 23,
+  INFO_BUFFET = 24, INFO_VREF = 25, INFO_N = 26;
 
 export function createSim(world, opts) {
   opts = opts || {};
@@ -52,7 +53,7 @@ export function createSim(world, opts) {
   const NCELL = (CUR.length / 3) | 0;
   const visited = new Uint8Array(NCELL);
   const M = new Int32Array(16);  // integer frame state
-  const M_MODE = 0, M_CELL = 1, M_TELEPORTS = 2, M_TARGET = 3, M_WINDFIX = 4;
+  const M_MODE = 0, M_CELL = 1, M_TELEPORTS = 2, M_TARGET = 3, M_WINDFIX = 4, M_LANDED = 5;
   const F = new Float64Array(32); // float frame state
   const F_ACC = 0, F_GIMBAL = 1, F_REACQ = 2, F_P0X = 3, F_P0Y = 4, F_P0Z = 5, F_CELLD = 6, F_ALPHA = 7, F_TD = 8,
     F_TX = 9, F_TZ = 10, F_DT = 11, F_TMP = 12, F_KBG = 13, F_HOMEY = 14;
@@ -84,7 +85,7 @@ export function createSim(world, opts) {
     sport: 0,
     boost: 0,
     dtIn: new Float64Array(1), // step() with no argument reads dt from here (no boxed double per frame)
-    step, teleport, setXRSticks, setHeadPose, startAudio, pauseAudio: AU.pause, attach, press, jumpToRealm,
+    step, teleport, placeOnGround, setXRSticks, setHeadPose, startAudio, pauseAudio: AU.pause, attach, press, jumpToRealm,
     setStickMode: IN.setStickMode,
     _dbg: { D, IN, R, CAM, M, F },
   };
@@ -151,6 +152,7 @@ export function createSim(world, opts) {
     D.placeHover();
     D.S[D.S_G0] = g0; D.S[D.S_G1] = g0; D.S[D.S_GHERE] = g0 > 0 ? g0 : 0;
     D.S[D.S_AGL] = D.p[1] - D.S[D.S_GHERE];
+    F[F_HOMEY] = D.S[D.S_GHERE];
     prevP[0] = D.p[0]; prevP[1] = D.p[1]; prevP[2] = D.p[2];
     prevQ[0] = D.q[0]; prevQ[1] = D.q[1]; prevQ[2] = D.q[2]; prevQ[3] = D.q[3];
     F[F_P0X] = D.p[0]; F[F_P0Y] = D.p[1]; F[F_P0Z] = D.p[2];
@@ -160,6 +162,19 @@ export function createSim(world, opts) {
     F[F_KBG] = 0;
     M[M_TELEPORTS]++;
     F[F_REACQ] = 0;
+  }
+
+  // land the drone where it is (motors stopped, facing its heading): a takeoff starts from here
+  function placeOnGround() {
+    D.PH[0] = D.p[0]; D.PH[2] = D.p[2];
+    qheadingA(D.q, D.PH, 3);
+    D.placeLanded();
+    prevP[0] = D.p[0]; prevP[1] = D.p[1]; prevP[2] = D.p[2];
+    prevQ[0] = D.q[0]; prevQ[1] = D.q[1]; prevQ[2] = D.q[2]; prevQ[3] = D.q[3];
+    F[F_HOMEY] = D.S[D.S_GHERE]; F[F_KBG] = 1; M[M_LANDED] = 1;
+    IN.setKbThrottleLow();
+    CAM.ARG[0] = D.p[0]; CAM.ARG[1] = D.p[2]; CAM.ARG[2] = D.PH[3]; CAM.anchorPilot(); // the pilot stands by the take-off spot
+    CAM.snap();
   }
 
   function jumpToRealm(realmId) {
@@ -345,8 +360,12 @@ export function createSim(world, opts) {
     }
     M[M_TARGET] = tgt;
 
+    // take-off point: the surface where the drone last lifted off (or arrived)
+    if (M[M_LANDED] && !D.st.landed) F[F_HOMEY] = D.S[D.S_GHERE];
+    M[M_LANDED] = D.st.landed;
+
     // camera
-    CAM.ARG[0] = F[F_DT]; CAM.ARG[1] = F[F_GIMBAL];
+    CAM.ARG[0] = F[F_DT]; CAM.ARG[1] = F[F_GIMBAL]; CAM.ARG[4] = D.S[D.S_AZ]; CAM.ARG[5] = D.S[D.S_BUFFET];
     CAM.update(sim.cam, sim.cameraMode, M[M_MODE], rp, rq, D.v, D.st.crashed);
     sim.pilot[0] = CAM.pilot[0]; sim.pilot[1] = CAM.pilot[1]; sim.pilot[2] = CAM.pilot[2];
 
@@ -378,13 +397,20 @@ export function createSim(world, opts) {
     }
     inf[INFO_COMPASS] = rel;
     inf[INFO_COMPASS_KM] = tgt >= 0 ? F[F_TD] / 1000 : 0;
+    inf[INFO_VRS] = D.S[D.S_VRS];
+    inf[INFO_HOME] = D.p[1] - D.st.af[D.A_HB] - F[F_HOMEY];
+    inf[INFO_WASH] = D.S[D.S_WASH];
+    inf[INFO_GROUND] = gh;
+    inf[INFO_BUFFET] = D.S[D.S_BUFFET];
+    inf[INFO_VREF] = D.vref[1];
 
     // sound + hud
-    AU.ARG[0] = F[F_DT]; AU.ARG[1] = inf[INFO_AIRSPEED];
+    AU.ARG[0] = F[F_DT]; AU.ARG[1] = inf[INFO_AIRSPEED]; AU.ARG[2] = inf[INFO_AGL]; AU.ARG[3] = D.S[D.S_VRS];
+    AU.ARG[4] = D.S[D.S_WASH]; AU.ARG[5] = D.S[D.S_GTURB];
     AU.update(D.m, D.st.crashed, cell >= 0 ? CUR[cell * 3 + 2] | 0 : 0, M[M_MODE] === 2 ? 1 : 0);
     const status = D.st.crashed ? 1 : D.S[D.S_TRANSIT] > 0 ? 2 : D.st.landed ? 3 : tgt < 0 && NCELL > 0 ? 4 : 0;
     HUD.ARG[0] = F[F_DT]; HUD.ARG[1] = inf[INFO_GROUNDSPEED]; HUD.ARG[2] = inf[INFO_AGL];
-    HUD.ARG[3] = inf[INFO_COMPASS_KM]; HUD.ARG[4] = rel;
+    HUD.ARG[3] = inf[INFO_COMPASS_KM]; HUD.ARG[4] = rel; HUD.ARG[5] = D.v[1]; HUD.ARG[6] = inf[INFO_HOME];
     HUD.update(IN.phys, M[M_MODE], sim.sport, sim.cameraMode, status, tgt >= 0 ? CUR[tgt * 3 + 2] | 0 : -1, R.info[R.I_PASSED]);
   }
 

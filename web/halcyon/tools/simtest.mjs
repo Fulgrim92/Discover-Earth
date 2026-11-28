@@ -4,6 +4,7 @@
 // Every assertion is a realistic band for the modelled aircraft; fix the sim, never widen a band past reality.
 
 import { createSim } from '../src/sim/index.js';
+import { createPlayer } from '../src/script.js';
 import { PerformanceObserver } from 'node:perf_hooks';
 
 const DEG = Math.PI / 180;
@@ -377,6 +378,157 @@ await test('stability: 10 simulated minutes of random sticks in all modes', () =
   const qn = Math.hypot(d.q[0], d.q[1], d.q[2], d.q[3]);
   return [within('max speed', maxV, 0, 60, ' m/s'), within('max body rate', maxW / DEG, 0, 2500, ' deg/s'), within('max altitude', maxY, 0, 2500, ' m'),
     within('|q|', qn, 0.999999, 1.000001), `crashes ${d.st.crashes}`].join(', ');
+});
+
+// ---- vertical feel (ascend / descend) ------------------------------------------------------------------------------
+// keyboard path: hold keys (input.js keys[]: W S A D Up Down Left Right Shift) instead of passing sticks
+function runKeys(sim, seconds, keys, each) {
+  const IN = sim._dbg.IN, n = Math.round(seconds * 60);
+  for (let i = 0; i < n; i++) { for (let b = 0; b < 9; b++) IN.keys[b] = keys.includes('wsadunlrf'[b]) ? 1 : 0; sim.step(1 / 60); if (each) each(i / 60); }
+}
+
+await test('keyboard: throttle keys act as a spring-centred analog stick (ramp, release, fine modifier)', () => {
+  const sim = createSim(flat, calm);
+  hoverAt(sim, 60);
+  const IN = sim._dbg.IN;
+  const tr = [];
+  runKeys(sim, 0.6, 'w', () => tr.push(IN.phys[1]));
+  let maxStep = 0; for (let i = 1; i < tr.length; i++) maxStep = Math.max(maxStep, tr[i] - tr[i - 1]);
+  const at = (t) => tr[Math.round(t * 60) - 1];
+  const t95 = tr.findIndex((x) => x > 0.95) / 60 + 1 / 60;
+  check(at(0.05) > 0.05 && at(0.05) < 0.4, `after 50 ms the stick is at ${at(0.05).toFixed(2)} (a tap should be a small nudge)`);
+  const rel = [];
+  runKeys(sim, 0.4, '', () => rel.push(IN.phys[1]));
+  const tBack = rel.findIndex((x) => Math.abs(x) < 0.03) / 60 + 1 / 60;
+  const fine = []; runKeys(sim, 0.8, 'wf', () => fine.push(IN.phys[1]));
+  runKeys(sim, 0.5, '');
+  // manual modes: centred on hover, full throttle on W, zero on S
+  sim.flightMode = 1; runKeys(sim, 0.5, '');
+  const hov = 2 * D(sim).CAMERA[D(sim).A_HOVER] - 1, rest = IN.phys[1];
+  runKeys(sim, 0.5, 'w'); const full = IN.phys[1];
+  runKeys(sim, 0.6, 's'); const cut = IN.phys[1];
+  return [within('rise to 95 %', t95, 0.15, 0.3, ' s'), within('largest step per 60 Hz frame', maxStep, 0, 0.12),
+    within('spring back to centre', tBack, 0.08, 0.25, ' s'), within('shift: fine throw', fine[fine.length - 1], 0.33, 0.37),
+    within('angle: rest offset from hover', Math.abs(rest - hov), 0, 0.02), within('angle: W', full, 0.99, 1), within('angle: S', cut, -1, -0.99)].join(', ');
+});
+
+// climb or descent at full stick from a hover: time to 90 % of the limit, the steady rate
+function climbRun(sport, dir) {
+  const sim = createSim(flat, calm);
+  hoverAt(sim, 300);
+  sim.sport = sport;
+  const d = D(sim);
+  let t90 = -1;
+  const lim = dir > 0 ? (sport ? d.GPS.upS : d.GPS.upN) : -(sport ? d.GPS.dnS : d.GPS.dnN);
+  run(sim, 4, 0, dir, 0, 0, (t) => { if (t90 < 0 && d.v[1] / lim > 0.9) t90 = t; });
+  return { sim, d, t90, v: d.v[1], lim };
+}
+
+await test('gps: climb and descent rates like a DJI Mini/Air, with a visible spool-up', () => {
+  const out = [];
+  for (const sport of [0, 1]) for (const dir of [1, -1]) {
+    const r = climbRun(sport, dir);
+    const name = (sport ? 'sport ' : 'normal ') + (dir > 0 ? 'up' : 'down');
+    out.push(within(name, Math.abs(r.v), Math.abs(r.lim) * 0.96, Math.abs(r.lim) * 1.04, ' m/s'));
+    // climbs build in ~0.3-0.5 s once the stick is full; descents a little slower (the props cannot pull down: the
+    // drone has to let gravity do it, and the vortex ring state is waiting below 5 m/s)
+    out.push(within(name + ' t90', r.t90, dir > 0 ? 0.25 : 0.3, dir > 0 ? 0.65 : 0.95, ' s'));
+  }
+  return out.join(', ');
+});
+
+await test('gps: centring the stick after a full climb: small damped overshoot, then altitude hold locks', () => {
+  const out = [];
+  for (const sport of [0, 1]) {
+    const r = climbRun(sport, 1), d = r.d, sim = r.sim;
+    let minV = 0, tStop = -1, tSettle = -1, yStop = 0;
+    const ys = [];
+    run(sim, 4, 0, 0, 0, 0, (t) => {
+      minV = Math.min(minV, d.v[1]); ys.push(d.p[1]);
+      if (tStop < 0 && d.v[1] < 0.05) { tStop = t; yStop = d.p[1]; }
+    });
+    const yEnd = ys[ys.length - 1], yMax = Math.max(...ys);
+    for (let i = ys.length - 1; i >= 0; i--) if (Math.abs(ys[i] - yEnd) > 0.03) { tSettle = (i + 1) * DT; break; }
+    out.push(within((sport ? 'sport' : 'normal') + ' stop', tStop, 0.4, 1.3, ' s'), within('vz undershoot', -minV, 0, 0.25, ' m/s'),
+      within('altitude overshoot', yMax - yEnd, 0, 0.15, ' m'), within('settled (3 cm)', tSettle, 0.4, 2.0, ' s'), within('drift after stop', Math.abs(yEnd - yStop), 0, 0.15, ' m'));
+  }
+  return out.join(', ');
+});
+
+await test('gps: takeoff from the ground: spool-up, lift-off with a cushion, auto hover at ~1.2 m', () => {
+  const sim = createSim(flat, calm);
+  sim.placeOnGround();
+  const d = D(sim);
+  check(d.st.landed === 1 && d.m[0] === 0, 'placeOnGround did not land with motors stopped');
+  let tLift = -1, maxTilt = 0;
+  runKeys(sim, 0.7, 'w', (t) => { if (tLift < 0 && !d.st.landed) tLift = t; });
+  runKeys(sim, 5, '', (t) => {
+    if (tLift < 0 && !d.st.landed) tLift = 0.7 + t;
+    if (sim.info[0] < 0.6) maxTilt = Math.max(maxTilt, Math.acos(Math.min(1, 1 - 2 * (d.q[0] ** 2 + d.q[2] ** 2))) / DEG);
+  });
+  return [within('lift-off after', tLift, 0.4, 1.0, ' s'), within('hover height', sim.info[0], 1.05, 1.35, ' m'),
+    within('wobble near the ground', maxTilt, 0.05, 4, ' deg'), within('crashes', d.st.crashes, 0, 0)].join(', ');
+});
+
+await test('physics: quad ground effect cushion within about one rotor diameter', () => {
+  const ratio = (agl) => {
+    const sim = createSim(flat, { ...calm, flightMode: 1 });
+    const d = D(sim);
+    hoverAt(sim, 20 + d.CAMERA[d.A_HB] + agl);
+    sim.setXRSticks(0, 2 * d.CAMERA[d.A_HOVER] - 1, 0, 0); sim.step(DT);
+    return (d.thr[0] + d.thr[1] + d.thr[2] + d.thr[3]) / (d.CAMERA[d.A_MASS] * 9.81);
+  };
+  const r0 = ratio(0.02), r1 = ratio(0.14), r2 = ratio(0.6), r3 = ratio(3);
+  return [within('at the skids', r0, 1.1, 1.25), within('one rotor diameter', r1, 1.02, 1.1), within('0.6 m', r2, 0.995, 1.012), within('3 m', r3, 0.995, 1.005)].join(', ');
+});
+
+await test('vortex ring state: only in a fast, straight descent', () => {
+  const vrsOf = (sport, fwd, climb) => {
+    const sim = createSim(flat, calm);
+    hoverAt(sim, 400); sim.sport = sport;
+    const d = D(sim);
+    let mx = 0, tilt = 0;
+    run(sim, 6, 0, climb, 0, fwd, (t) => { if (t > 2) { mx = Math.max(mx, sim.info[20]); tilt = Math.max(tilt, Math.acos(Math.min(1, 1 - 2 * (d.q[0] ** 2 + d.q[2] ** 2))) / DEG); } });
+    return [mx, tilt];
+  };
+  const [sp, spTilt] = vrsOf(1, 0, -1), [nm] = vrsOf(0, 0, -1), [fw] = vrsOf(1, 1, -1), [cl] = vrsOf(1, 0, 1);
+  return [within('sport straight down', sp, 0.6, 1), within('its buffet tilt', spTilt, 0.8, 8, ' deg'), within('normal 3.5 m/s down', nm, 0, 0.35),
+    within('sport down with full forward', fw, 0, 0.1), within('climbing', cl, 0, 0.01)].join(', ');
+});
+
+await test('wind: stronger with height (log profile)', () => {
+  const sim = createSim(flat, { wind: [5, 0, 0] });
+  hoverAt(sim, 30); run(sim, 0.5); const w10 = Math.hypot(D(sim).wind[0], D(sim).wind[2]);
+  hoverAt(sim, 140); run(sim, 0.5); const w120 = Math.hypot(D(sim).wind[0], D(sim).wind[2]);
+  hoverAt(sim, 22); run(sim, 0.5); const w2 = Math.hypot(D(sim).wind[0], D(sim).wind[2]);
+  return [within('10 m', w10, 4.8, 5.2, ' m/s'), within('120 m / 10 m', w120 / w10, 1.3, 1.6), within('2 m / 10 m', w2 / w10, 0.6, 0.8)].join(', ');
+});
+
+await test('zero allocations through the scripted vertical flight (keyboard, takeoff, vortex ring, landing)', async () => {
+  if (typeof globalThis.gc !== 'function') throw new Error('run with: node --expose-gc tools/simtest.mjs');
+  const world = { heightAt: flat.heightAt, heightBatch(xz, n, out) { for (let i = 0; i < n; i++) out[i] = 20; }, CURATED };
+  const sim = createSim(world, { wind: [1.2, 0.8, 0.3] });
+  const p = createPlayer(sim, 'vertical');
+  const DTS = [{}]; DTS.length = 0; DTS.push(1 / 60, 1 / 60 + 0.002, 1 / 72, 1 / 90, 1 / 144);
+  let k = 0;
+  // every lap from the same spot, so the measured lap takes exactly the branches the warm-up laps taught V8
+  const lap = () => { sim.teleport(0, 0); p.reset(); while (!p.done) { k++; const dt = DTS[k % 5]; p.update(dt); sim.step(dt); } };
+  for (let i = 0; i < 6; i++) lap();
+  globalThis.gc(); globalThis.gc();
+  const gcs = [];
+  const obs = new PerformanceObserver((list) => { for (const e of list.getEntries()) gcs.push(e); });
+  obs.observe({ entryTypes: ['gc'] });
+  const h0 = process.memoryUsage().heapUsed;
+  const f0 = k;
+  lap();
+  const h1 = process.memoryUsage().heapUsed;
+  await new Promise((r) => setTimeout(r, 50));
+  obs.disconnect();
+  const grow = h1 - h0;
+  check(D(sim).st.crashes === 0, `crashed ${D(sim).st.crashes} times`);
+  check(grow < 64 * 1024, `heapUsed grew by ${(grow / 1024).toFixed(1)} KB over the flight`);
+  check(gcs.length === 0, `${gcs.length} garbage collections ran during the flight (allocation)`);
+  return `heap growth ${(grow / 1024).toFixed(1)} KB, ${gcs.length} GCs over ${k - f0} frames (${p.duration.toFixed(0)} s)`;
 });
 
 await test('zero allocations in sim.step (20,000 steps after warm-up)', async () => {

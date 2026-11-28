@@ -3,6 +3,8 @@
 // Usage:
 //   node tools/play.mjs <script> [--every 3] [--at 2,5,9] [--w 960 --h 540] [--set k=v;k=v] [--out dir] [--hud 0]
 //   node tools/play.mjs <script> --dry          (no browser: run the sim in node and print a state line per second)
+//   node tools/play.mjs <script> --dry --log out/play/<script>.csv [--every 1]   (also every frame as CSV:
+//     t, height above take-off, agl, vz, vz reference, thrust, stick, tilt, vortex ring, downwash, landed)
 //   node tools/play.mjs --list
 // Output: out/play/<script>/<script>_<t>.png and out/play/<script>.sheet.png (tools/sheet.py), and a state line per
 // frame (position, height above ground, speed, mode, camera, rings).
@@ -21,21 +23,32 @@ if (!SCRIPTS[name]) { console.error('unknown script ' + name + '; have: ' + Obje
 const fps = +opt('--fps', 60);
 
 function stateLine(s) {
-  return `t ${s.t.toFixed(1).padStart(5)}  ${['gps', 'angle', 'acro'][s.fm]}/${['fpv', 'chase', 'los'][s.cam]}  pos ${s.pos.map((v) => v.toFixed(0)).join(',')}  agl ${s.agl.toFixed(1)}  spd ${s.spd.toFixed(1)}  vz ${s.vz.toFixed(1)}  tilt ${s.tilt.toFixed(0)}  thr ${s.thr.toFixed(2)}  rings ${s.rings}  crashes ${s.crashes}  realm ${s.realm}`;
+  return `t ${s.t.toFixed(1).padStart(5)}  ${['gps', 'angle', 'acro'][s.fm]}/${['fpv', 'chase', 'los'][s.cam]}  pos ${s.pos.map((v) => v.toFixed(0)).join(',')}  h ${s.home.toFixed(1)}  agl ${s.agl.toFixed(1)}  spd ${s.spd.toFixed(1)}  vz ${s.vz.toFixed(2)}  tilt ${s.tilt.toFixed(1)}  thr ${s.thr.toFixed(2)}  vrs ${s.vrs.toFixed(2)}  wash ${s.wash.toFixed(2)}${s.landed ? '  landed' : ''}  rings ${s.rings}  crashes ${s.crashes}  realm ${s.realm}`;
 }
 
 if (args.includes('--dry')) {
   const { createSim } = await import(path.join(root, 'src/sim/index.js'));
   const W = await import(path.join(root, 'src/world.js'));
   const { createPlayer, simState } = await import(path.join(root, 'src/script.js'));
-  const sim = createSim({ heightAt: W.heightAt, heightBatch: W.heightBatch, CURATED: W.CURATED }, { hud: false });
+  // --wind speed,dir,gust: fixed wind (same as the page's ?wind=), else the realm table
+  const wind = opt('--wind') ? opt('--wind').split(',').map(Number) : undefined;
+  const sim = createSim({ heightAt: W.heightAt, heightBatch: W.heightBatch, CURATED: W.CURATED }, { hud: false, wind });
   const p = createPlayer(sim, name);
   console.log(name + ': ' + p.duration.toFixed(1) + ' s at ' + fps + ' fps');
   const dt = 1 / fps;
   let f = 0;
+  const log = opt('--log') ? ['t,home,agl,vz,vref,thr,stick,tilt,vrs,wash,landed'] : null;
   while (!p.done) {
     p.update(dt); sim.step(dt); f++;
-    if (f % Math.round(fps * +opt('--every', 1)) === 0) console.log(stateLine(simState(sim, p)));
+    const s = simState(sim, p);
+    if (log) log.push([s.t, s.home, s.agl, s.vz, s.vref, s.thr, s.stick, s.tilt, s.vrs, s.wash, s.landed].map((v) => +(+v).toFixed(4)).join(','));
+    if (f % Math.round(fps * +opt('--every', 1)) === 0) console.log(stateLine(s));
+  }
+  if (log) {
+    const { writeFile } = await import('node:fs/promises');
+    await mkdir(path.dirname(path.resolve(opt('--log'))), { recursive: true });
+    await writeFile(path.resolve(opt('--log')), log.join('\n') + '\n');
+    console.log('log ' + path.resolve(opt('--log')) + ' (' + (log.length - 1) + ' rows)');
   }
   process.exit(0);
 }
