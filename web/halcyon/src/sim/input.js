@@ -31,7 +31,14 @@ export const xr = new Float32Array(4);                 // XR sticks for this fra
 export const chan = new Float32Array(4);               // raw channels (after stick mode, before shaping)
 export const pressed = new Uint8Array(N_ACT);          // edge counts this frame (consumed by index.js)
 export const held = new Uint8Array(N_ACT);             // currently held
-export const keys = new Uint8Array(8);                 // W S A D Up Down Left Right
+export const keys = new Uint8Array(9);                 // W S A D Up Down Left Right, [8] fine (Shift held)
+export const kbRaw = new Float32Array(4);              // keyboard sticks before the analog smoothing
+// keyboard stick feel, per physical stick [LX, LY, RX, RY]: rise (s from centre to full), release (s from full back
+// to centre). Throttle/climb (LY in mode 2) gets its own row: see KB_THR. Values in stick units per second.
+export const KB_RISE = new Float32Array([1 / 0.28, 1 / 0.22, 1 / 0.26, 1 / 0.26]);
+export const KB_THR = new Float32Array([1 / 0.2, 1 / 0.13]); // throttle stick: rise 0.2 s, release 0.13 s
+export const KB_FINE = 0.35;                                 // Shift: precision, the keys only reach 35 % stick
+const KB_TAU = 0.035;                                        // s: the thumb's own smoothing (an analog corner)
 export const kbPress = new Uint8Array(N_ACT);
 export const kbHeld = new Uint8Array(N_ACT);
 const padHeld = new Uint8Array(N_ACT);
@@ -124,7 +131,7 @@ function keySlot(code) {
 function keyAction(code) {
   switch (code) {
     case 'KeyF': return ACT_MODE; case 'KeyC': return ACT_CAMERA; case 'KeyR': return ACT_RESET;
-    case 'Space': case 'ShiftLeft': case 'ShiftRight': return ACT_BOOST;
+    case 'Space': return ACT_BOOST;
     case 'KeyX': return ACT_SPORT; case 'KeyH': return ACT_HUD; case 'KeyP': return ACT_SETTINGS;
     case 'KeyQ': return ACT_GIMBAL_UP; case 'KeyE': return ACT_GIMBAL_DOWN; case 'KeyM': return ACT_MUTE;
     case 'KeyN': return ACT_NEXT_REALM;
@@ -139,6 +146,7 @@ export function attachKeyboard(target) {
     if (isField(e) || e.ctrlKey || e.metaKey || e.altKey) return;
     const s = keySlot(e.code);
     if (s >= 0) { keys[s] = 1; e.preventDefault(); return; }
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { keys[8] = 1; return; }
     if (e.code.length === 6 && e.code.startsWith('Digit')) {
       const n = e.code.charCodeAt(5) - 49;
       if (n >= 0 && n < 6 && !e.repeat) realmKey[0] = n;
@@ -154,6 +162,7 @@ export function attachKeyboard(target) {
   target.addEventListener('keyup', (e) => {
     const s = keySlot(e.code);
     if (s >= 0) { keys[s] = 0; return; }
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { keys[8] = 0; return; }
     const a = keyAction(e.code);
     if (a >= 0) kbHeld[a] = 0;
   });
@@ -170,12 +179,15 @@ export function init() {
   }
 }
 
-// set the keyboard throttle from A[i] (0..1), used when switching to a manual-throttle mode so the drone does not drop
+// Keyboard throttle in the manual modes (Angle/Acro): a spring-centred stick whose centre is the hover throttle
+// (KBT[0], 0..1, written by index.js each frame), so letting go of W/S floats the drone at roughly zero climb and
+// holding a key gives proportional collective up to full / down to zero. On the ground (KBT[1] = 1) the centre is
+// zero throttle until the drone has lifted off. (Real sticks and XR thumbsticks stay absolute: see poll().)
+// KBT[1] is a ground weight 0..1 (index.js eases it), so the centre moves smoothly from zero to hover after lift-off.
+export const KBT = new Float32Array(2);
 const kbThr = new Float32Array(1);
-// The value is read at the next poll(): mode switches run cold (interpreted), where any double maths boxes.
-let kbSrc = null, kbIdx = 0;
-export function setKbThrottleFrom(A, i) { kbSrc = A; kbIdx = i; }
-export function setKbThrottleLow() { kbSrc = null; kbThr[0] = -1; } // the throttle at zero (landed)
+export function setKbThrottleFrom(A, i) { KBT[0] = A[i]; KBT[1] = 0; }
+export function setKbThrottleLow() { KBT[1] = 1; }
 
 export const xrFlag = new Uint8Array(1);
 export function setXR(lx, ly, rx, ry) { xr[0] = lx; xr[1] = ly; xr[2] = rx; xr[3] = ry; xrFlag[0] = 1; }
@@ -212,7 +224,6 @@ function pollPad() {
 // throttle key ratchets instead of springing back.
 export function poll(manualThrottle) {
   const dt = ARG[0];
-  if (kbSrc !== null) { kbThr[0] = kbSrc[kbIdx] * 2 - 1; kbSrc = null; }
   pollPad();
   const connected = padInfo[0];
   if (calib.on && connected) {
@@ -235,23 +246,28 @@ export function poll(manualThrottle) {
     gp[s] = x;
   }
 
-  // keyboard sticks: taps give small deflections, holding ramps to full; release springs back
+  // keyboard sticks: spring-centred analog sticks. Holding a key moves the stick out at a finite rate (a tap gives a
+  // small deflection, holding reaches full in ~0.2-0.3 s), letting go springs it back to centre; reversing is
+  // fast. Shift is the precision modifier (35 % throw at a slower rate). A 35 ms smoothing rounds the corners the
+  // way a thumb does, so the drone never sees a step.
   const mode = cfgI[C_STICKMODE] - 1;
   const thrAxis = MODEMAP[mode * 4];
+  const fine = keys[8], kf = 1 - Math.exp(-dt / KB_TAU);
   for (let s = 0; s < 4; s++) {
     const pos = s === LX ? keys[3] : s === LY ? keys[0] : s === RX ? keys[7] : keys[4];
     const neg = s === LX ? keys[2] : s === LY ? keys[1] : s === RX ? keys[6] : keys[5];
-    const t = pos - neg;
-    if (s === thrAxis && manualThrottle) {
-      kbThr[0] = kbThr[0] + t * 0.7 * dt;
-      if (kbThr[0] > 1) kbThr[0] = 1; else if (kbThr[0] < -1) kbThr[0] = -1;
-      kb[s] = kbThr[0];
-    } else {
-      // approach the key target: 2.6/s out (a 0.1 s tap gives ~0.26), 8/s when reversing, 5/s spring back
-      const tg = t, rate = t === 0 ? 5 : kb[s] * t < 0 ? 8 : 2.6, d = tg - kb[s], st = rate * dt;
-      kb[s] = d > st ? kb[s] + st : d < -st ? kb[s] - st : tg;
-    }
+    const t = pos - neg, tg = fine ? t * KB_FINE : t, cur = kbRaw[s];
+    const isThr = s === thrAxis;
+    const rise = (isThr ? KB_THR[0] : KB_RISE[s]) * (fine ? 0.6 : 1);
+    const rate = t === 0 ? (isThr ? KB_THR[1] : 6.5) : cur * t < 0 ? 12 : rise, d = tg - cur, st = rate * dt;
+    kbRaw[s] = d > st ? cur + st : d < -st ? cur - st : tg;
+    kb[s] += (kbRaw[s] - kb[s]) * kf;
   }
+  // manual throttle from the keyboard: deflection around the hover centre (0 on the ground before lift-off)
+  const kd = kb[thrAxis], hov = KBT[0] * (1 - KBT[1]);
+  let kAbs = kd > 0 ? hov + kd * (1 - hov) : hov + kd * hov;
+  kAbs = kAbs < 0 ? 0 : kAbs > 1 ? 1 : kAbs;
+  kbThr[0] = kAbs * 2 - 1;
 
   for (let s = 0; s < 4; s++) {
     let x;
@@ -259,7 +275,7 @@ export function poll(manualThrottle) {
     else {
       x = gp[s];
       // keyboard adds on top (a connected pad at rest contributes ~0); manual keyboard throttle replaces it
-      if (s === thrAxis && manualThrottle && !connected) x = kb[s];
+      if (s === thrAxis && manualThrottle && !connected) x = kbThr[0];
       else x += kb[s];
     }
     phys[s] = x < -1 ? -1 : x > 1 ? 1 : x;
@@ -306,8 +322,10 @@ const DEG = Math.PI / 180;
 export function shape(out, flightMode) {
   const db = cfgF[F_DEADBAND], ex = cfgF[F_EXPO];
   if (flightMode === 0) {
-    const d0 = db > 0.06 ? db : 0.06, x = chan[0];
-    out[0] = x > d0 ? (x - d0) / (1 - d0) : x < -d0 ? (x + d0) / (1 - d0) : 0;
+    // climb rate: proportional past the centre deadband, with a softer expo than the cyclic (fine altitude trims)
+    const d0 = db > 0.06 ? db : 0.06, x = chan[0], e0 = ex * 0.6;
+    const y = x > d0 ? (x - d0) / (1 - d0) : x < -d0 ? (x + d0) / (1 - d0) : 0;
+    out[0] = y * (1 - e0) + y * y * y * e0;
   } else { const t = (chan[0] + 1) * 0.5; out[0] = t < 0 ? 0 : t > 1 ? 1 : t; }
   const c = cfgF[F_ACRO_C], m = cfgF[F_ACRO_M], e = cfgF[F_ACRO_E], stick = m - c > 0 ? m - c : 0;
   for (let k = 1; k < 4; k++) {

@@ -58,12 +58,19 @@ const PY = new Float64Array([1, -1, -1, 1]); // yaw-left torque sign (CW props r
 export const GPS = {
   vN: 10, vS: 16, vBoost: 120,         // horizontal speed limits m/s (Normal / Sport / transit)
   tiltN: 25 * Math.PI / 180, tiltS: 35 * Math.PI / 180,
-  upN: 4, upS: 5, dnN: 3, dnS: 3.5,     // climb / descent m/s
+  upN: 5, upS: 7, dnN: 3.5, dnS: 5,     // climb / descent m/s (DJI Mini / Air class: Normal 5 / 3.5, Sport 7 / 5)
   yawN: 90 * Math.PI / 180, yawS: 150 * Math.PI / 180,
   accN: 4.5, accS: 7.5, accBoost: 12,  // reference acceleration limits m/s^2
   kv: 2.4, kiv: 1.2, kpos: 1.6,
   kz: 3.5, kiz: 2.0, kpz: 1.6,
   att: 9, attYaw: 4, rateMax: 4.5,
+  // vertical reference model (jerk-limited): how fast the commanded climb rate itself may change. A real camera
+  // drone takes ~0.4-0.5 s to reach its climb rate and brakes a climb a little softer than it starts one
+  azUpN: 11, azUpS: 14, azDnN: 7.5, azDnS: 9.5, // m/s^2: push up (start a climb, brake a descent) / let go down
+  jerk: 110,                                     // m/s^3
+  kref: 5.5,                                     // 1/s: the reference's final approach to the stick rate
+  tkoAgl: 1.2,                                   // m: a takeoff climbs at least this high, then holds
+  spool: 0.45,                                   // s: motor spool-up on the ground before the drone lifts
 };
 export const ANGLE = { tilt: 45 * Math.PI / 180, yaw: 180 * Math.PI / 180, att: 9, attYaw: 4, rateMax: 6 };
 
@@ -88,7 +95,13 @@ export const PH = new Float64Array(4);    // argument slot for placeHover(): x, 
 export const S = new Float64Array(48);    // scalar slots
 export const S_CRASHT = 0, S_SAFET = 1, S_TIME = 2, S_G0 = 3, S_G1 = 4, S_SUBI = 5, S_SUBN = 6, S_GHERE = 7,
   S_GAHEAD = 8, S_AGL = 9, S_TRANSIT = 10, S_COLL = 11, S_LASTIMPACT = 12, S_WATER = 13, S_INTX = 14, S_INTZ = 15,
-  S_PSI = 16, S_KTILT = 17, S_KYAW = 18, S_YAWFF = 19, S_RMAX = 20, S_NOISE = 24 /* ..31 */;
+  S_PSI = 16, S_KTILT = 17, S_KYAW = 18, S_YAWFF = 19, S_RMAX = 20, S_VRS = 21, S_AREF = 22, S_SPOOL = 23,
+  S_NOISE = 24 /* ..31 */, S_TURB = 32 /* ..37 */, S_WASH = 38, S_TKO = 39, S_TT = 40, S_VI = 41, S_BUFFET = 42,
+  S_GTURB = 43, S_AZ = 44;
+// S_VRS vortex-ring intensity 0..1 (smoothed), S_AREF vertical reference acceleration, S_SPOOL spool-up time on the
+// ground, S_TURB turbulence noise, S_WASH downwash on the surface 0..1 (for the renderer: grass, ripples, spray),
+// S_TKO takeoff latch (1 while climbing to tkoAgl), S_TT total thrust (N), S_VI induced velocity (m/s),
+// S_BUFFET instantaneous buffet -1..1 (audio), S_GTURB ground-recirculation turbulence 0..1, S_AZ vertical accel
 
 // integer state (Smis in object fields are fine)
 export const st = { mode: MODE_GPS, sport: 0, boost: 0, crashed: 0, landed: 0, holdH: 0, holdV: 0, crashes: 0, respawns: 0, sat: 0, satv: 0, af: CAMERA };
@@ -121,6 +134,7 @@ export function setMode(mode) {
 export function resetControllers() {
   ivel.fill(0); irate.fill(0); alpha.fill(0);
   vref.set(v);
+  S[S_AREF] = 0; S[S_TKO] = 0; S[S_SPOOL] = 0;
   st.holdH = 0; st.holdV = 0;
   hold.set(p);
   qheadingA(q, hold, 3);
@@ -134,9 +148,23 @@ export function placeHover() {
   const u = st.af[A_HOVER];
   for (let i = 0; i < 4; i++) { m[i] = u; mc[i] = u; }
   resetControllers();
+  S[S_TT] = st.af[A_MASS] * G; S[S_VRS] = 0;
   st.holdH = 1; st.holdV = 1;
   safeP[0] = PH[0]; safeP[1] = PH[1]; safeP[2] = PH[2]; safeP[3] = PH[3];
   S[S_SAFET] = 0;
+}
+
+// put the drone on the surface at PH = [x, -, z, yaw], landed with the motors stopped (a takeoff starts from here)
+export function placeLanded() {
+  T.TQ[0] = PH[0]; T.TQ[1] = PH[2];
+  T.query(1);
+  const g = T.TG[0] > 0 ? T.TG[0] : 0;
+  PH[1] = g + st.af[A_HB] + 0.5;
+  placeHover();
+  p[1] = g + st.af[A_HB];
+  st.landed = 1; st.holdV = 0; st.holdH = 0;
+  m.fill(0); mc.fill(0); S[S_TT] = 0;
+  S[S_G0] = T.TG[0]; S[S_G1] = T.TG[0]; S[S_GHERE] = g; S[S_AGL] = 0;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -155,7 +183,7 @@ export function frameWind() {
   const n2 = 0.7 * S[N + 3] + 0.3 * S[N + 4];
   const n3 = 0.6 * S[N + 5] + 0.4 * S[N + 6];
   const agl = S[S_AGL] > 0.05 ? S[S_AGL] : 0.05;
-  const prof = Math.min(1.5, Math.max(0.25, Math.log(agl / 0.03) * 0.17200)); // 1/ln(10/0.03): 1 at 10 m
+  const prof = Math.min(1.7, Math.max(0.25, Math.log(agl / 0.03) * 0.17200)); // 1/ln(10/0.03): 1 at 10 m, 1.43 at 120 m
   const sp = base * prof * (1 + gust * 0.9 * n1);
   const d = dir + gust * 0.5 * n2;
   wind[0] = -Math.sin(d) * sp; // dir uses the yaw convention: 0 blows toward -Z, +pi/2 toward -X
@@ -247,21 +275,46 @@ function gpsControl() {
     if (rl > cap) { vref[0] = v[0] + rx * cap / rl; vref[2] = v[2] + rz * cap / rl; }
   }
 
-  // vertical
+  // vertical: stick -> climb-rate target -> jerk-limited reference (spool-up lag you can see, a small damped
+  // overshoot when the stick centres, then altitude hold locks)
   const up = sport || boost ? GPS.upS : GPS.upN, dn = sport || boost ? GPS.dnS : GPS.dnN;
   const upMax = transit ? 15 : up;
-  let vz = climb > 0 ? climb * up : climb * dn;
+  let vz = climb > 0 ? climb * upMax : climb * dn;
+  // on the ground: climb stick spools the motors up first, then the drone lifts and climbs to tkoAgl by itself
+  let spooling = 0;
+  if (st.landed && S[S_TKO] === 0) {
+    if (climb > 0.25) S[S_SPOOL] += h;
+    else { S[S_SPOOL] -= 2 * h; if (S[S_SPOOL] < 0) S[S_SPOOL] = 0; }
+    if (S[S_SPOOL] >= GPS.spool) { S[S_TKO] = 1; S[S_SPOOL] = 0; }
+    else { spooling = S[S_SPOOL] > 0 ? 1 : 0; if (vz > 0) vz = 0; vref[1] = 0; S[S_AREF] = 0; }
+  }
   if (climb < 0.03 && climb > -0.03) {
-    if (!st.holdV && v[1] < 0.3 && v[1] > -0.3) { st.holdV = 1; hold[1] = p[1]; }
+    if (!st.holdV && v[1] < 0.3 && v[1] > -0.3 && vref[1] < 0.3 && vref[1] > -0.3 && S[S_TKO] === 0) { st.holdV = 1; hold[1] = p[1]; }
   } else st.holdV = 0;
   if (st.holdV) vz = Math.min(2, Math.max(-2, (hold[1] - p[1]) * GPS.kpz));
+  if (S[S_TKO] > 0) {
+    // takeoff latch: at least a gentle climb until tkoAgl (cancelled by pushing the stick down)
+    if (climb <= -0.03 || S[S_AGL] > GPS.tkoAgl - 0.06) S[S_TKO] = 0;
+    else { const tv = Math.min(1.6, Math.max(0.35, 1.8 * (GPS.tkoAgl - S[S_AGL]))); if (vz < tv) vz = tv; st.holdV = 0; }
+  }
+  let aUp = sport || boost ? GPS.azUpS : GPS.azUpN;
+  const aDn = sport || boost ? GPS.azDnS : GPS.azDnN;
   if (deficit > 0 && (vh > 0.8 || !centred)) {
     const c = Math.min(upMax, 1.5 * deficit);
-    if (vz < c) { vz = c; if (st.holdV && hold[1] < yMin) hold[1] = p[1] < yMin ? p[1] : yMin; }
+    if (vz < c) { vz = c; aUp = 1.6 * aUp; if (st.holdV && hold[1] < yMin) hold[1] = p[1] < yMin ? p[1] : yMin; }
   }
   // landing: the descent slows near the surface so touchdown is gentle (~0.5 m/s)
   if (vz < 0) { const lim = 0.45 + 0.7 * (S[S_AGL] - 0.1); if (vz < -lim) vz = -lim; }
-  vref[1] = vz;
+  // reference model: acceleration toward the target, limited, and its change limited (jerk)
+  if (!spooling) {
+    let ad = (vz - vref[1]) * GPS.kref;
+    if (ad > aUp) ad = aUp; else if (ad < -aDn) ad = -aDn;
+    const jl = GPS.jerk * h;
+    let da = ad - S[S_AREF];
+    if (da > jl) da = jl; else if (da < -jl) da = -jl;
+    S[S_AREF] += da;
+    vref[1] += S[S_AREF] * h;
+  }
 
   // velocity loop -> desired acceleration (world)
   const ex = vref[0] - v[0], ey = vref[1] - v[1], ez = vref[2] - v[2];
@@ -273,7 +326,10 @@ function gpsControl() {
       ivel[0] = Math.min(4, Math.max(-4, ivel[0] + ex * h));
       ivel[2] = Math.min(4, Math.max(-4, ivel[2] + ez * h));
     }
-    ivel[1] = Math.min(3, Math.max(-3, ivel[1] + ey * h));
+    // vertical integrator only learns in steady flight (not while the reference itself accelerates: no windup that
+    // would keep the drone creeping after the stick centres)
+    const ar = S[S_AREF];
+    if (ar < 1 && ar > -1) ivel[1] = Math.min(3, Math.max(-3, ivel[1] + ey * h));
   }
   // drag feed-forward on the reference (still-air model; the integrator learns the wind)
   const kff = 0.5 * RHO * af[A_CDZ] * 1.03 / mass; // effective horizontal Cd*A at cruise tilt
@@ -283,7 +339,9 @@ function gpsControl() {
   if (transit && ffk * vrl > G * 0.7002075382097097) ffk = G * 0.7002075382097097 / vrl;
   let ax = GPS.kv * ex + GPS.kiv * ivel[0] + ffk * vref[0];
   let az = GPS.kv * ez + GPS.kiv * ivel[2] + ffk * vref[2];
-  const ay = GPS.kz * ey + GPS.kiz * ivel[1];
+  // vertical: reference acceleration + still-air drag of the climb or descent (top area) as feed-forward
+  const kfz = 0.5 * RHO * af[A_CDY] / mass, vr1 = vref[1];
+  const ay = S[S_AREF] + kfz * (vr1 < 0 ? -vr1 : vr1) * vr1 + GPS.kz * ey + GPS.kiz * ivel[1];
 
   // desired force per unit mass, tilt-limited
   let fy = ay + G;
@@ -319,7 +377,15 @@ function gpsControl() {
   // collective: desired force projected on the current body up
   vup(u3, q);
   let c = (ax * u3[0] + fy * u3[1] + az * u3[2]) * mass / af[A_TMAX];
-  if (st.landed && vref[1] <= 0.05) c = 0; // motors idle down on the ground
+  // the flight controller's thrust model knows props lose thrust when they climb into their own inflow (and gain
+  // some descending): compensate, so the integrator does not wind up in a climb and creep after it
+  const vax0 = v[0] * u3[0] + v[1] * u3[1] + v[2] * u3[2];
+  c /= Math.min(1.15, Math.max(0.55, 1 - vax0 / af[A_VPITCH]));
+  if (st.landed && S[S_TKO] === 0) {
+    // on the ground: motors idle down, or spool up (audible, props visibly spinning) before a takeoff
+    c = spooling ? (0.12 + 0.38 * S[S_SPOOL] / GPS.spool) / af[A_TW] : 0;
+    S[S_AREF] = 0; if (vref[1] < 0) vref[1] = 0;
+  }
   S[S_COLL] = c;
 }
 
@@ -434,15 +500,46 @@ export function substep() {
   vup(u3, q);
   const vax = air[0] * u3[0] + air[1] * u3[1] + air[2] * u3[2];
   const kin = Math.min(1.15, Math.max(0.55, 1 - vax / af[A_VPITCH]));
+  // ground effect of a quad (Sanchez-Cuevas et al. 2017, without the body term): the cushion of one rotor plus
+  // the fountain between neighbouring rotors; ~+20 % at the skids, +6 % at one rotor diameter, gone by ~4 radii
   let kge = 1;
-  const z = S[S_AGL] + af[A_HB];
-  if (z < 0.5 && u3[1] > 0.5) {
-    const R = af[A_ROTR], zz = z > R * 0.6 ? z : R * 0.6;
-    const r = R / (4 * zz);
-    kge = 1 / (1 - r * r);
-    if (z > 0.3) kge = 1 + (kge - 1) * (0.5 - z) / 0.2;
+  const z = S[S_AGL] + af[A_HB] + 0.01; // rotor plane above the surface
+  const R = af[A_ROTR];
+  if (z < 8 * R && u3[1] > 0.5) {
+    const zz = z > R * 0.5 ? z : R * 0.5, R2 = R * R, dd = 4 * af[A_ARM] * af[A_ARM]; // adjacent rotors 2*arm apart
+    const r = R / (4 * zz), a1 = dd + 4 * zz * zz, a2 = 2 * dd + 4 * zz * zz;
+    let k = r * r + R2 * zz / (a1 * Math.sqrt(a1)) + 0.5 * R2 * zz / (a2 * Math.sqrt(a2));
+    k *= u3[1] * u3[1]; // tilted discs push the cushion aside
+    if (k > 0.17) k = 0.17;
+    kge = 1 / (1 - k);
   }
-  const tm = af[A_TMAX] * 0.25 * kin * kge, a = af[A_CURVE];
+  // momentum theory: induced velocity at the current thrust, then the vortex ring state: descending into your own
+  // downwash (about 0.8-2x the induced velocity, along the thrust axis, little edgewise air) loses lift unevenly
+  const area = 4 * Math.PI * R * R;
+  const tprev = S[S_TT] > 0.05 * mass * G ? S[S_TT] : 0.05 * mass * G;
+  const vi = Math.sqrt(tprev / (2 * RHO * area));
+  S[S_VI] = vi;
+  const ex0 = air[0] - vax * u3[0], ey0 = air[1] - vax * u3[1], ez0 = air[2] - vax * u3[2];
+  const mu = Math.sqrt(ex0 * ex0 + ey0 * ey0 + ez0 * ez0) / vi, sd = -vax / vi;
+  let wr = (sd - 0.9) / 0.5; wr = wr < 0 ? 0 : wr > 1 ? 1 : wr * wr * (3 - 2 * wr);          // onset 0.9..1.4 vi
+  let wo = (sd - 1.9) / 0.6; wo = wo < 0 ? 1 : wo > 1 ? 0 : 1 - wo * wo * (3 - 2 * wo);      // windmill brake past 2.5 vi
+  let wm = (mu - 0.3) / 0.45; wm = wm < 0 ? 1 : wm > 1 ? 0 : 1 - wm * wm * (3 - 2 * wm);    // edgewise air blows it away
+  const vrsT = st.crashed ? 0 : wr * wo * wm;
+  S[S_VRS] += (vrsT - S[S_VRS]) * (vrsT > S[S_VRS] ? h / 0.35 : h / 0.2); // the ring takes a moment to build
+  // turbulence: seeded value noise in time (two octaves per axis), shared by the vortex ring and the recirculating
+  // downwash near the ground (the wobble of a takeoff or a low hover)
+  const TB = S_TURB, tt = S[S_TIME];
+  S[TB] = tt * 7.3; S[TB + 1] = tt * 6.1 + 40; S[TB + 2] = tt * 3.7 + 80;
+  S[TB + 3] = tt * 17.9 + 120; S[TB + 4] = tt * 15.3 + 160; S[TB + 5] = tt * 2.9 + 200;
+  vnoiseA(S, TB, 91); vnoiseA(S, TB + 1, 92); vnoiseA(S, TB + 2, 93); vnoiseA(S, TB + 3, 94); vnoiseA(S, TB + 4, 95);
+  vnoiseA(S, TB + 5, 96);
+  let gt = (2.5 * R * 2 - z) / (2.0 * R * 2); gt = gt < 0 ? 0 : gt > 1 ? 1 : gt;          // below ~2.5 rotor diameters
+  gt *= st.landed || st.crashed ? 0 : (S[S_TT] / (mass * G) < 1.5 ? S[S_TT] / (mass * G) : 1.5);
+  S[S_GTURB] = gt;
+  const vrs = S[S_VRS];
+  S[S_BUFFET] = vrs * (0.65 * S[TB + 5] + 0.35 * S[TB + 3]);
+  const klift = 1 - vrs * (0.16 + 0.12 * S[TB + 5]);
+  const tm = af[A_TMAX] * 0.25 * kin * kge * klift, a = af[A_CURVE];
   let Tt = 0, tx = 0, ty = 0, tz = 0;
   for (let i = 0; i < 4; i++) {
     const u = m[i];
@@ -451,6 +548,15 @@ export function substep() {
     tx += PX[i] * ti; tz += PZ[i] * ti; ty += PY[i] * ti;
   }
   tx *= af[A_ARM]; tz *= af[A_ARM]; ty *= af[A_KQ];
+  S[S_TT] = Tt;
+  // disturbance torques (N m): angular acceleration amplitude in rad/s^2 times the inertia
+  const ta = vrs * 26 + gt * 9;
+  tx += (0.7 * S[TB] + 0.3 * S[TB + 3]) * ta * af[A_IXX];
+  tz += (0.7 * S[TB + 1] + 0.3 * S[TB + 4]) * ta * af[A_IZZ];
+  ty += S[TB + 2] * ta * 0.3 * af[A_IYY];
+  // downwash reaching the surface (renderer: grass, ripples, spray): strong under a low drone, gone by ~8 m
+  const hwa = S[S_AGL] > 0 ? S[S_AGL] : 0, tw = Tt / (mass * G);
+  S[S_WASH] = st.crashed ? 0 : (tw < 1.6 ? tw : 1.6) / (1 + hwa * hwa * 0.06) * (hwa < 8 ? 1 - hwa / 8 : 0);
 
   // ---- rotational dynamics: I w' = tau - w x I w - damping ----
   const ixx = af[A_IXX], iyy = af[A_IYY], izz = af[A_IZZ];
@@ -485,6 +591,7 @@ export function substep() {
   }
   vup(u3, q);
   fx += u3[0] * Tt; fy += u3[1] * Tt - mass * G; fz += u3[2] * Tt;
+  S[S_AZ] = fy / mass;
   v[0] += fx / mass * h; v[1] += fy / mass * h; v[2] += fz / mass * h;
   p[0] += v[0] * h; p[1] += v[1] * h; p[2] += v[2] * h;
 

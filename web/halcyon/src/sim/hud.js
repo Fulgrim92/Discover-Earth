@@ -49,8 +49,9 @@ export function attach(canvas, show, help) {
   H.help = el('left:50%;top:50%;transform:translate(-50%,-50%);text-align:left;font-size:14px;line-height:1.7;' +
     'transition:opacity 1.5s ease;opacity:' + (help === false ? '0' : '1'));
   H.help.textContent =
-    'wasd  left stick (throttle / climb, yaw)      arrows  right stick (pitch, roll)\n' +
-    'f  flight mode (gps / angle / acro)      x  normal / sport      space or shift  boost (gps)\n' +
+    'left stick: w climb / throttle up, s descend, a d yaw      right stick: arrows forward, back, left, right\n' +
+    'keys are spring-centred sticks: tap to nudge, hold to ramp, let go to centre      shift  fine control\n' +
+    'f  flight mode (gps / angle / acro)      x  normal / sport      space  boost (gps)\n' +
     'c  camera (fpv / chase / line of sight)      q e  gimbal tilt      r  reset\n' +
     '1-6  jump to a realm      n  next realm      h  hud      m  mute      p  controller settings\n' +
     'gamepads and usb rc transmitters work; map them in settings (p). mode 2 by default.';

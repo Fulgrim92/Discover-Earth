@@ -105,10 +105,15 @@ line-of-sight origin.
 
 ## Bindings
 
-Keyboard: **WASD** left stick (W/S throttle or climb, A/D yaw), **arrows** right stick (pitch, roll). Taps give
-small deflections, holding ramps to full in ~0.4 s, release springs back. In Angle/Acro the throttle key
-ratchets (stays where you leave it, like a real throttle stick); on a mode switch it starts at hover.
-F flight mode, X Normal/Sport, Space or Shift boost (hold, GPS), C camera, Q/E gimbal up/down (GPS FPV),
+Keyboard: **WASD** left stick (W/S throttle or climb, A/D yaw), **arrows** right stick (pitch, roll). Each key
+pair is a spring-centred analog stick: holding a key moves the stick out at a finite rate (throttle/climb 0.20 s
+to full, yaw 0.28 s, pitch/roll 0.26 s; a tap gives a small nudge), letting go springs it back (0.13 s throttle,
+0.15 s the others), reversing is fast, and a 35 ms smoothing rounds the corners. **Shift** (either) is the
+precision modifier: keys reach only 35 % stick, at 0.6x the rate. In Angle/Acro the keyboard throttle is centred
+on the airframe's hover throttle (W adds up to full, S takes it down to zero, letting go floats the drone at
+about zero climb with no altitude hold); on the ground its centre is zero throttle and eases to hover after
+lift-off. Real sticks (gamepad, RC, XR) stay absolute and proportional; the GPS climb channel gets 0.6x the
+configured expo. F flight mode, X Normal/Sport, Space boost (hold, GPS), C camera, Q/E gimbal up/down (GPS FPV),
 R reset to last safe hover, 1-6 jump to realm 0-5, N next realm, H HUD, M mute, P controller settings, Esc closes it.
 
 Gamepad (standard mapping, rebindable in the panel): Y mode, X camera, B reset, RT boost (hold), RB Normal/Sport,

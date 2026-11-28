@@ -10,7 +10,7 @@ function el(css, parent) {
   return d;
 }
 
-// Start overlay: title, one call to action, three lines of controls. Fades out on the first gesture, once the
+// Start overlay: title, one call to action, the keyboard sticks as keycaps and three lines of controls. Fades out on the first gesture, once the
 // pipelines have compiled: until then the call to action is a progress line (progress(done, total) from gpu.js).
 export function startOverlay(onStart) {
   const o = el('position:fixed;inset:0;z-index:20;display:flex;flex-direction:column;align-items:center;justify-content:center;' +
@@ -25,10 +25,24 @@ export function startOverlay(onStart) {
   const bar = el('margin-top:10px;width:180px;height:1px;background:rgba(255,255,255,0.18)', o);
   const fill = el('height:1px;width:0;background:rgba(255,255,255,0.75);transition:width 0.25s ease', bar);
   let ready = false;
-  const k = el('margin-top:30px;font-size:13px;line-height:1.9;text-align:center;font-variant:all-small-caps;opacity:0.72;white-space:pre', o);
-  k.textContent = 'w a s d  climb and yaw  ·  arrows  fly forward and sideways\n' +
-    'f  gps / angle / acro  ·  c  camera  ·  space  boost  ·  r  reset\n' +
-    '1-6  realms  ·  h  hud  ·  m  mute  ·  p  gamepad and rc transmitter setup';
+  // the keyboard as two sticks: keycaps laid out like the keys, each with what it does
+  const kb = el('margin-top:30px;display:flex;gap:64px;align-items:flex-start;font-size:12px;font-variant:all-small-caps;opacity:0.8', o);
+  const cap = (p, t) => { const c = el('display:inline-block;min-width:22px;height:22px;line-height:21px;margin:2px;padding:0 4px;' +
+    'border:1px solid rgba(255,255,255,0.45);border-radius:4px;text-align:center;font-size:12px;font-variant:normal', p); c.textContent = t; return c; };
+  const stick = (title, up, left, down, right, lUp, lMid) => {
+    const g = el('display:flex;flex-direction:column;align-items:center', kb);
+    el('letter-spacing:0.2em;opacity:0.7;margin-bottom:4px', g).textContent = title;
+    const r1 = el('', g); cap(r1, up);
+    const r2 = el('', g); cap(r2, left); cap(r2, down); cap(r2, right);
+    el('margin-top:6px;text-align:center;line-height:1.6', g).textContent = lUp + '\n' + lMid;
+    g.lastChild.style.whiteSpace = 'pre';
+  };
+  stick('left stick', 'W', 'A', 'S', 'D', 'w climb (throttle up)   s descend', 'a d  yaw left / right');
+  stick('right stick', '\u2191', '\u2190', '\u2193', '\u2192', '\u2191 \u2193  forward / back', '\u2190 \u2192  left / right');
+  const k = el('margin-top:18px;font-size:13px;line-height:1.9;text-align:center;font-variant:all-small-caps;opacity:0.72;white-space:pre', o);
+  k.textContent = 'keys are spring-centred sticks: tap to nudge, hold to ramp to full, let go to centre  \u00b7  hold shift for fine control\n' +
+    'f  gps / angle / acro  \u00b7  x  normal / sport  \u00b7  c  camera  \u00b7  q e  gimbal  \u00b7  space  boost  \u00b7  r  reset\n' +
+    '1-6  realms  \u00b7  h  hud  \u00b7  m  mute  \u00b7  p  gamepad and rc transmitter setup';
   let done = false;
   const go = () => {
     if (done || !ready) return;

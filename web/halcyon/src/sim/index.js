@@ -55,7 +55,7 @@ export function createSim(world, opts) {
   const M_MODE = 0, M_CELL = 1, M_TELEPORTS = 2, M_TARGET = 3, M_WINDFIX = 4;
   const F = new Float64Array(32); // float frame state
   const F_ACC = 0, F_GIMBAL = 1, F_REACQ = 2, F_P0X = 3, F_P0Y = 4, F_P0Z = 5, F_CELLD = 6, F_ALPHA = 7, F_TD = 8,
-    F_TX = 9, F_TZ = 10, F_DT = 11, F_TMP = 12;
+    F_TX = 9, F_TZ = 10, F_DT = 11, F_TMP = 12, F_KBG = 13, F_HOMEY = 14;
   const prevP = new Float64Array(3), prevQ = new Float64Array(4);
   const rp = new Float64Array(3), rq = new Float64Array(4);
   const camQ = new Float64Array(4);
@@ -95,7 +95,7 @@ export function createSim(world, opts) {
     sim.flightMode = mode;
     M[M_MODE] = mode;
     D.setMode(mode);
-    if (D.st.landed) IN.setKbThrottleLow(); else IN.setKbThrottleFrom(D.st.af, D.A_HOVER);
+    if (D.st.landed) { IN.setKbThrottleLow(); F[F_KBG] = 1; } else { IN.setKbThrottleFrom(D.st.af, D.A_HOVER); F[F_KBG] = 0; }
   }
 
   // nearest curated cell to (F_TX, F_TZ); distance into F_CELLD
@@ -157,6 +157,7 @@ export function createSim(world, opts) {
     CAM.ARG[0] = x; CAM.ARG[1] = z; CAM.ARG[2] = D.PH[3]; CAM.anchorPilot();
     CAM.snap();
     if (M[M_MODE] >= 0) IN.setKbThrottleFrom(D.st.af, D.A_HOVER);
+    F[F_KBG] = 0;
     M[M_TELEPORTS]++;
     F[F_REACQ] = 0;
   }
@@ -212,7 +213,7 @@ export function createSim(world, opts) {
     const pr = IN.pressed, dt = F[F_DT];
     if (pr[IN.ACT_MODE]) applyMode((M[M_MODE] + 1) % 3);
     if (pr[IN.ACT_CAMERA]) sim.cameraMode = (sim.cameraMode + 1) % CAM.N_CAM;
-    if (pr[IN.ACT_RESET]) { D.respawn(); CAM.snap(); IN.setKbThrottleFrom(D.st.af, D.A_HOVER); }
+    if (pr[IN.ACT_RESET]) { D.respawn(); CAM.snap(); IN.setKbThrottleFrom(D.st.af, D.A_HOVER); F[F_KBG] = 0; }
     if (pr[IN.ACT_SPORT]) sim.sport = sim.sport ? 0 : 1;
     if (pr[IN.ACT_HUD]) HUD.toggle();
     if (pr[IN.ACT_SETTINGS]) PANEL.toggle();
@@ -277,6 +278,10 @@ export function createSim(world, opts) {
     if (sim.flightMode !== M[M_MODE]) applyMode(sim.flightMode);
 
     IN.ARG[0] = F[F_DT];
+    // keyboard manual throttle: centred on hover in the air, on zero throttle while landed (eased between)
+    IN.KBT[0] = D.st.af[D.A_HOVER];
+    F[F_KBG] += ((D.st.landed ? 1 : 0) - F[F_KBG]) * Math.min(1, F[F_DT] * (D.st.landed ? 6 : 4));
+    IN.KBT[1] = F[F_KBG];
     IN.poll(M[M_MODE] !== 0);
     handleActions();
     IN.shape(D.ch, M[M_MODE]);
