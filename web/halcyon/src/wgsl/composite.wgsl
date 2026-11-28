@@ -235,6 +235,9 @@ struct VO { @builtin(position) pos: vec4f }
       // splashes, wakes and ripples from living things (fx/lifefx.js; a zero stub until it is wired, see composite.js)
       let lf = lfWater(P.xz, FR.time.x);
       n = normalize(n + vec3f(-lf.x, 0.0, -lf.y));
+      // the drone's own downwash: rings and chop under it, spray foam when it is low
+      let dwr = dwWater(P.xz, FR.time.x, foot);
+      n = normalize(n + vec3f(-dwr.x, 0.0, -dwr.y));
       // water depth from the height clipmap (r16 scene depth is too coarse for 4 cm of water)
       let depth = max(-heightAny(P.xz), 0.0);
       // surf (clip.wgsl): swell steepening and breaking toward exposed shores; per-realm strength from the foam row
@@ -317,7 +320,7 @@ struct VO { @builtin(position) pos: vec4f }
       let fz = sstep(1.2, 0.0, depth + 0.3 * vn(P.xz * 0.3 + vec2f(FR.time.x * 0.3, 0.0), 550u));
       let fn1 = sstep(0.1, 0.6, vn(P.xz * 1.7 + vec2f(0.0, FR.time.x * 0.5), 551u) * 0.5 + 0.5 * fz);
       // (on an atoll the reef flat is awash everywhere: shore foam only where it is nearly dry, the surf is the crest)
-      let foam = max(max(fz * fn1 * foamAmt * bf(rw, G3).w * (1.0 - 0.85 * wAt), clamp(lf.z, 0.0, 1.0)), surf.y);
+      let foam = max(max(fz * fn1 * foamAmt * bf(rw, G3).w * (1.0 - 0.85 * wAt), clamp(lf.z + dwr.z, 0.0, 1.0)), surf.y);
       wcol = mix(wcol, vec3f(0.8) * (sunCol() * 0.25 + mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I), foam * 0.6);
       // Coral Atoll surf: a bright broken white band where the swell breaks on the algal ridge of the reef edge
       var crest = 0.0;

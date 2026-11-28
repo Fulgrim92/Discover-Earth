@@ -46,29 +46,107 @@ const CUBEI = array<u32, 36>(0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 
   1, 3, 5, 3, 7, 5);
 const QUAD = array<vec2f, 6>(vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1));
 
-// ------------------------------------------------------------------------------------------------- blob shadow
+// ------------------------------------------------------------------------------------------------- shadows
+// Two terms in one box: the soft contact blob straight under the drone (skylight it blocks; sells height when
+// low) and its sun shadow along the sun direction, whose penumbra widens with distance (sun half-angle 0.27 deg)
+// until the 0.3 m drone is only a faint smudge ~60 m away. Over water the shadow lands on the surface, not the
+// floor. U.rinfo.z = 1 draws them (also in FPV, where the body is hidden: look down and you see your shadow).
+const SUN_HALF = 0.0047;
+fn shadowLen() -> f32 {
+  let L = FR.sun.xyz;
+  return select(0.0, min(U.dinfo.z / max(L.y, 0.12), 60.0), L.y > 0.04);
+}
 struct SOut { @builtin(position) pos: vec4f }
 @vertex fn vsShadow(@builtin(vertex_index) vi: u32) -> SOut {
   var o: SOut;
-  let c = CUBE[CUBEI[vi]];
+  let c = CUBE[CUBEI[vi]] * 0.5 + 0.5;
   let agl = U.dinfo.z;
-  let r = 0.6 + agl * 0.25;
-  let p = U.drone.xyz + vec3f(c.x * r, c.y * (agl * 0.5 + 1.5) - agl * 0.5, c.z * r);
-  o.pos = toClip(p);
-  if (U.drone.w < 0.5 || agl > 8.0) { o.pos = vec4f(0.0); }
+  let D = U.drone.xyz;
+  let S = D - FR.sun.xyz * shadowLen();
+  let rb = 0.6 + agl * 0.25; let rs = 0.4 + shadowLen() * SUN_HALF * 2.0;
+  let lo = min(D - vec3f(rb, agl + 1.5, rb), S - vec3f(rs, 2.0 + 0.1 * shadowLen(), rs));
+  let hi = max(D + vec3f(rb, 0.1, rb), S + vec3f(rs, 2.0, rs));
+  o.pos = toClip(mix(lo, hi, c));
+  if (U.rinfo.z < 0.5 || agl > 70.0) { o.pos = vec4f(0.0); }
   return o;
 }
 @fragment fn fsShadow(in: SOut) -> @location(0) vec4f {
   let s = sceneDist(in.pos.xy);
   if (s > 50000.0) { discard; }
-  let P = VW.cam.xyz + viewRay(in.pos.xy) * s;
-  let h = U.drone.y - P.y;              // height of the drone above this ground point
-  let below = sstep(0.03, 0.09, h);     // never darken the drone itself
-  let rad = 0.17 + 0.08 * max(h, 0.0); // penumbra grows with height
-  let x = length(P.xz - U.drone.xz) / rad;
-  let blob = exp(-x * x * 2.2);
-  let k = 0.62 * blob * below * sstep(6.0, 0.4, h) * select(1.0, 0.75, U.dinfo.x > 0.5);
+  let d = viewRay(in.pos.xy);
+  var P = VW.cam.xyz + d * s;
+  if (P.y < 0.0 && d.y < -0.001 && VW.cam.y > 0.0) { P = VW.cam.xyz + d * (VW.cam.y / -d.y); } // on the water
+  let D = U.drone.xyz;
+  let five = U.dinfo.x > 0.5;
+  // contact blob: occluded sky straight below
+  let h = D.y - P.y;
+  let below = sstep(0.03, 0.09, h);       // never darken the drone itself
+  let rad = 0.17 + 0.08 * max(h, 0.0);    // penumbra grows with height
+  let x = length(P.xz - D.xz) / rad;
+  let kb = 0.55 * exp(-x * x * 2.2) * below * sstep(7.0, 0.4, h) * select(1.0, 0.75, five);
+  // sun shadow: distance from this point's ray toward the sun to the drone
+  let L = FR.sun.xyz;
+  let q = D - P;
+  let al = dot(q, L);
+  var ks = 0.0;
+  if (L.y > 0.04 && al > 0.05) {
+    let perp = length(q - L * al);
+    let size = select(0.115, 0.125, five);
+    let pen = al * SUN_HALF;
+    let cover = size * size / ((size + pen) * (size + pen)); // the same blocked light spread over the penumbra
+    ks = 0.62 * cover * sstep(size + pen, max(size - pen, 0.0) * 0.6, perp) * sstep(0.04, 0.3, L.y);
+  }
+  let k = 1.0 - (1.0 - kb) * (1.0 - ks);
+  if (k < 0.002) { discard; }
   return vec4f(0.0, 0.0, 0.0, k);
+}
+
+// ------------------------------------------------------------------------------------------------- downwash spray
+// Over water, when the drone is low: droplets kicked out of the ring where the jet hits, flying out and falling
+// back. Instanced soft quads, closed-form in time (no state); lit like the props (sun + sky ambient).
+const SPRAY_N: u32 = 96u;
+struct WOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) a: f32, @location(2) wp: vec3f }
+@vertex fn vsSpray(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> WOut {
+  var o: WOut;
+  o.pos = vec4f(0.0); o.uv = vec2f(0.0); o.a = 0.0; o.wp = vec3f(0.0);
+  let wash = FR.dw.w; let agl = FR.dw.z;
+  let gy = U.drone.y - U.dinfo.z;           // the surface under the drone
+  if (U.rinfo.w < 0.5 || wash < 0.05 || agl > 3.0) { return o; }
+  let h0 = hash11(ii * 3u + 1u); let h1 = hash11(ii * 3u + 2u); let h2 = hash11(ii * 3u + 3u);
+  let T = 0.7 + 0.5 * h1;
+  let cyc = FR.time.x / T + h0 * 7.0;
+  let ph = fract(cyc);
+  let tau = ph * T;
+  let k = u32(floor(cyc)) * 97u + ii;        // every cycle a new direction
+  let th = hash11(k * 5u + 11u) * 6.2832;
+  let R = dwR();
+  let dir = vec2f(cos(th), sin(th));
+  let vr = (0.8 + 1.5 * h2) * min(wash, 1.2);
+  let vy = (0.5 + 1.1 * hash11(k * 5u + 12u)) * min(wash, 1.2);
+  let r = R * (0.7 + 0.5 * h1) + vr * tau;
+  let y = gy + 0.02 + max(vy * tau - 4.9 * tau * tau, 0.0);
+  let C = vec3f(FR.dw.x + dir.x * r, y, FR.dw.y + dir.y * r);
+  let sz = 0.02 + 0.09 * ph * ph + 0.02 * h2; // droplets that spread into mist
+  let l = QUAD[vi];
+  let P = C + VW.right.xyz * l.x * sz + VW.up.xyz * l.y * sz;
+  o.pos = toClip(P);
+  o.uv = l; o.wp = P;
+  o.a = 0.3 * wash * (1.0 - ph) * (1.0 - ph) * sstep(0.0, 0.08, ph) * sstep(3.0, 1.0, agl);
+  return o;
+}
+@fragment fn fsSpray(in: WOut) -> @location(0) vec4f {
+  let r2 = dot(in.uv, in.uv);
+  if (r2 > 1.0) { discard; }
+  let dc = length(in.wp - VW.cam.xyz);
+  let vis = clamp((sceneDist(in.pos.xy) - dc) / 0.3 + 0.5, 0.0, 1.0);
+  let a = in.a * (1.0 - r2) * (1.0 - r2) * vis * sstep(0.4, 1.6, dc); // none in the lens
+  if (a < 0.002) { discard; }
+  let L = FR.sun.xyz; let I = rowv(S3).w;
+  let amb = mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * I * rowv(S6).x * 0.8;
+  let V = normalize(VW.cam.xyz - in.wp);
+  let fwd = pow(max(dot(-V, L), 0.0), 6.0); // droplets glow toward the sun
+  let col = vec3f(0.85, 0.88, 0.9) * (sunCol() * max(L.y, 0.0) * (0.35 + 1.4 * fwd) + amb);
+  return vec4f(col * a, a);
 }
 
 // ------------------------------------------------------------------------------------------------- props

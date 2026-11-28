@@ -122,7 +122,9 @@ fn widthAt(k: u32, j: u32) -> f32 {
   let lean = vec2f(cos(lang), sin(lang)) * leanM;
   let wv = lfWind(root.xz, t);
   let flut = sin(t * (5.0 + 3.0 * r2) + r1 * 40.0 + dot(root.xz, LF_WD) * 0.6) * (0.04 + 0.12 * wv.z);
-  var bend = lean + (wv.xy + LF_WD * flut) * stiff;
+  // the drone's downwash flattens and flutters what grows under it
+  let dw = dwWind(root.xz, t);
+  var bend = lean + (wv.xy + LF_WD * flut * (1.0 + 2.5 * dw.z)) * stiff + dw.xy * (0.5 + stiff);
   if (kind == K_STALK || kind == K_TENDRIL) {
     // alien garden sway: slow, deep, in waves
     let sw = sin(t * 0.7 + dot(root.xz, vec2f(0.21, 0.13)) + r1 * 2.0);

@@ -8,7 +8,7 @@ struct FxU {
   dinfo: vec4f,   // airframe (0 camera drone, 1 five-inch), shutter (s), height above ground (m), time (s)
   sp0: vec4f,     // spark trail start xyz, spark count
   sp1: vec4f,     // spark trail end xyz, intensity
-  rinfo: vec4f,   // ring count, next slot, 0, 0
+  rinfo: vec4f,   // ring count, next slot, shadows on (1, also in FPV), downwash spray on (1: low over water)
 }
 fn qrot(q: vec4f, v: vec3f) -> vec3f {
   let t = 2.0 * cross(q.xyz, v);

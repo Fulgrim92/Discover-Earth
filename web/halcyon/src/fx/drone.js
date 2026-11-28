@@ -15,6 +15,7 @@ import DRONE from '../wgsl/drone.wgsl';
 const CARBON = 0, SHELL = 1, DARK = 2, BELL = 3, ANOD = 4, LED_W = 5, LED_R = 6, LENS = 7, BATT = 8, STRAP = 9, STANDOFF = 10;
 
 let pBody, bg2, meshRange = [0, 0, 0, 0];
+const SPRAY_N = 96; // fx.wgsl SPRAY_N
 const propAng = new Float64Array(4);
 const S = new Float64Array(4); // [last time]
 
@@ -178,16 +179,19 @@ export function drawBody(ctx, pass, view) {
   pass.draw(meshRange[k + 1], 1, meshRange[k], 0);
 }
 
-// effects pass: blob shadow, props, nav lights (bind groups are set by rings.js)
+// effects pass: shadows (also in FPV), downwash spray over water, props, nav lights (bind groups set by rings.js)
 export function drawFx(pass) {
-  if (FX.u[FXO.drone + 3] < 0.5) return;
-  pass.setPipeline(FX.pShadow); pass.draw(36);
+  const u = FX.u;
+  if (u[FXO.rinfo + 2] > 0.5) { pass.setPipeline(FX.pShadow); pass.draw(36); }
+  if (u[FXO.rinfo + 3] > 0.5) { pass.setPipeline(FX.pSpray); pass.draw(6, SPRAY_N); }
+  if (u[FXO.drone + 3] < 0.5) return;
   pass.setPipeline(FX.pProp); pass.draw(6, 4);
   pass.setPipeline(FX.pLed); pass.draw(6, 4);
 }
 
-// per frame: drone pose, motors, prop angles, height above ground. visible: 0 hides it (FPV)
-export function update(sim, visible) {
+// per frame: drone pose, motors, prop angles, height above ground. visible: 0 hides the body (FPV); shadow: 0 hides
+// the shadows too (ablation); the spray runs when the drone is low over water with its downwash on
+export function update(sim, visible, shadow) {
   const u = FX.u, d = sim.drone, dt = CLK[C_DT], timeS = CLK[C_TIME];
   const five = sim.flightMode === 2 ? 1 : 0;
   u[FXO.drone] = d[0]; u[FXO.drone + 1] = d[1]; u[FXO.drone + 2] = d[2]; u[FXO.drone + 3] = visible;
@@ -206,5 +210,8 @@ export function update(sim, visible) {
   u[FXO.dinfo] = five; u[FXO.dinfo + 1] = 1 / 120; // 180-degree shutter at 60 Hz
   u[FXO.dinfo + 2] = sim.info[0] + (five ? 0.03 : 0.05);
   u[FXO.dinfo + 3] = timeS;
+  u[FXO.rinfo + 2] = shadow && !d[15] ? 1 : 0;
+  // water under the drone (the sim clamps the sea floor to the surface at 0) with downwash reaching it
+  u[FXO.rinfo + 3] = shadow && sim.info[23] < 0.01 && sim.info[0] < 3 && sim.info[22] > 0.05 ? 1 : 0;
   S[0] = timeS;
 }

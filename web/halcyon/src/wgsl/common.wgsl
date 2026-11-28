@@ -17,6 +17,8 @@ struct Frame {
                  // w: 1 when any squall lies within 16 km of the camera (weather.js; 0 skips all rain work)
   ske: vec4f,    // sky encounters (skyenc.js): lunar eclipse, giant-eclipse motion, Milky Way night, aurora surge (0..1)
   bolt: vec4f,   // lightning (weather.js WX_BOLT): x, z, intensity (0 none), seconds into the flash
+  dw: vec4f,     // drone downwash on the surface: drone x, z, height above the surface (m), strength 0..1.6 (0 = none;
+                 // sim drone.js S_WASH): dwWind (grass) and dwWater (ripples, spray) below
 }
 
 // Ablation bits (URL ?off=flora,fauna,...; main.js OFF_NAMES). A set bit switches that cost off: draws are skipped
@@ -90,6 +92,37 @@ fn hf3(x: i32, y: i32, z: i32) -> f32 { return f32(hu3(x, y, z) >> 8u) * (1.0 / 
 fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
   let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
   return t * t * (3.0 - 2.0 * t);
+}
+
+// Drone downwash where it reaches the surface: a radial wall jet under the drone whose footprint grows with height.
+fn dwR() -> f32 { return 0.35 + 0.45 * FR.dw.z; }
+// grass and flowers: outward bend (xz, in the flora's bend units) and flutter 0..1 (z)
+fn dwWind(p: vec2f, t: f32) -> vec3f {
+  let s = FR.dw.w;
+  if (s < 0.01) { return vec3f(0.0); }
+  let v = p - FR.dw.xy; let r = length(v) + 1e-3; let x = r / dwR();
+  if (x > 4.0) { return vec3f(0.0); }
+  let k = s * x * exp(0.5 - 0.5 * x * x) * 0.9; // peaks one footprint radius out
+  let fl = 0.5 * sin(t * 17.0 + r * 11.0) + 0.5 * sin(t * 23.0 - r * 7.0 + p.x * 3.0);
+  return vec3f(v / r * k * (0.85 + 0.3 * fl), min(k, 1.0));
+}
+// water: slope (xy) of capillary rings running out from under the drone plus the chop where the jet hits, and
+// spray/foam (z); foot = the pixel's footprint (m), fades the rings before they alias
+fn dwWater(p: vec2f, t: f32, foot: f32) -> vec3f {
+  let s = FR.dw.w;
+  if (s < 0.01) { return vec3f(0.0); }
+  let v = p - FR.dw.xy; let r = length(v) + 1e-3; let x = r / dwR();
+  if (x > 7.0) { return vec3f(0.0); }
+  let aa1 = sstep(0.04, 0.012, foot); let aa2 = sstep(0.08, 0.025, foot);
+  let env = s * exp(-x * 0.5) * sstep(0.0, 0.7, x);
+  let w = cos(r * 70.0 - t * 23.0) * 0.55 * aa1 + cos(r * 36.0 - t * 15.0 + sin(atan2(v.y, v.x) * 5.0 + t)) * aa2;
+  let core = s * exp(-x * x * 1.3);
+  // chop and foam from value noise wobbled by the outgoing rings (no lattice: sine products read as a grid)
+  let q = p * 9.0 + vec2f(t * 1.7, -t * 1.3) - v * (2.0 * sin(r * 6.0 - t * 9.0) / r);
+  let n1 = vnoised(q, 71u); let n2 = vnoised(q * 2.3 + vec2f(t * 3.1, -t * 2.7), 72u);
+  let ch = (n1.yz * 0.6 + n2.yz * 0.4) * 0.5;
+  let foam = core * sstep(1.6, 0.25, FR.dw.z) * 0.6 * sstep(0.05, 0.6, n1.x * 0.6 + n2.x * 0.4 + 0.25 * core);
+  return vec3f(v / r * w * env * 0.1 + ch * core * 0.08 * aa2, foam);
 }
 
 // value noise in [-1,1] with analytic derivatives (x = value, yz = d/dp)

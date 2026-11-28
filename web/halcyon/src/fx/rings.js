@@ -15,7 +15,7 @@ import { info as RINFO } from '../sim/rings.js'; // direct binding: no namespace
 export const RING_MAX = 64, RING_FLOATS = 12, MAX_COURSE = 4096, SPARKS = 72;
 // FxU layout (floats), see fxu.wgsl
 export const FXO = { drone: 0, dq: 4, motors: 8, props: 12, dinfo: 16, sp0: 20, sp1: 24, rinfo: 28, N: 32 };
-export const FX = { u: new Float32Array(FXO.N), buf: null, bgl: null, bg: null, desc: null, pShadow: null, pProp: null, pLed: null, pRing: null, pSpark: null };
+export const FX = { u: new Float32Array(FXO.N), buf: null, bgl: null, bg: null, desc: null, pShadow: null, pProp: null, pLed: null, pRing: null, pSpark: null, pSpray: null };
 
 const inst = new Float32Array(RING_MAX * RING_FLOATS);
 const burstT = new Float32Array(MAX_COURSE);
@@ -34,6 +34,7 @@ export function init(ctx) {
   const mul = { color: { srcFactor: 'zero', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'zero', dstFactor: 'one' } };
   FX.pShadow = pipeline({ label: 'droneShadow', module: mod, vs: 'vsShadow', fs: 'fsShadow', layouts: lay, targets: [{ format: T, blend: mul }], cull: 'front' });
   FX.pProp = pipeline({ label: 'props', module: mod, vs: 'vsProp', fs: 'fsProp', layouts: lay, targets: [{ format: T, blend: over }] });
+  FX.pSpray = pipeline({ label: 'washSpray', module: mod, vs: 'vsSpray', fs: 'fsSpray', layouts: lay, targets: [{ format: T, blend: over }] });
   FX.pLed = pipeline({ label: 'navLights', module: mod, vs: 'vsLed', fs: 'fsLed', layouts: lay, targets: [{ format: T, blend: add }] });
   FX.pRing = pipeline({ label: 'rings', module: mod, vs: 'vsRing', fs: 'fsRing', layouts: lay, targets: [{ format: T, blend: add }], cull: 'front' });
   FX.pSpark = pipeline({ label: 'sparks', module: mod, vs: 'vsSpark', fs: 'fsSpark', layouts: lay, targets: [{ format: T, blend: add }] });

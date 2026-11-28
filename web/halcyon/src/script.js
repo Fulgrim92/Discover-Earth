@@ -8,14 +8,14 @@
 // Thumbs move at a finite speed (STICK_RATE, or r per segment), so changes are smooth like a real pilot's.
 // auto: 1 = GPS autopilot through the light rings, 2 = GPS transit toward the compass target (the nearest
 // unvisited realm). Optional per segment: fm (flight mode), cam (camera mode), sport, boost, jump (realm id),
-// land: 1 (put the drone down on the surface, motors stopped), kb: a string of held keys ('w', 's', 'a', 'd',
+// tp: [x, z] (teleport: a hover 12 m above the surface there), land: 1 (put the drone down on the surface, motors stopped), kb: a string of held keys ('w', 's', 'a', 'd',
 // 'u' 'n' 'l' 'r' for the arrows up / down / left / right, 'f' for Shift = fine): the segment drives the
 // keyboard path (input.js analog key model) instead of the sticks, exactly as a pilot's fingers would.
 import { CLK, C_DT } from './clock.js';
 
-const STRIDE = 15;
+const STRIDE = 17;
 const K_T = 0, K_LX = 1, K_LY = 2, K_RX = 3, K_RY = 4, K_AUTO = 5, K_FM = 6, K_CAM = 7, K_SPORT = 8, K_BOOST = 9, K_JUMP = 10, K_END = 11, K_RATE = 12,
-  K_KB = 13, K_LAND = 14;
+  K_KB = 13, K_LAND = 14, K_TPX = 15, K_TPZ = 16;
 const KB_KEYS = 'wsadunlrf'; // bit i = input.js keys[i] (W S A D Up Down Left Right Shift)
 const STICK_RATE = 3.0; // stick units per second
 
@@ -119,6 +119,20 @@ SCRIPTS.vertical = [
   { d: 1.5, kb: '' },
 ];
 
+// wash: the downwash cues over water at Home (a cove south-west of the start): down from 12 m to a low hover, a
+// slow drift sideways (rings and spray follow), then back up
+SCRIPTS.wash = [
+  { d: 1.0, s: [0, 0, 0, 0], fm: GPS, cam: CHASE, sport: 0, tp: [-204, 128], kb: '' },
+  { d: 5.2, kb: 's' },
+  { d: 3.0, kb: '' },
+  { d: 1.0, kb: 'sf' },
+  { d: 3.0, kb: '' },
+  { d: 3.0, kb: 'rf' },
+  { d: 2.0, kb: '' },
+  { d: 2.0, kb: 'w' },
+  { d: 2.0, kb: '' },
+];
+
 // a tour of every camera and mode, used by tools/play.mjs for the overview sheet
 SCRIPTS.tour = [].concat(
   SCRIPTS.gps.slice(0, 4),
@@ -148,6 +162,7 @@ export function createPlayer(sim, name) {
     if (typeof g.kb === 'string') { kbm = 0; for (const ch of g.kb) { const b = KB_KEYS.indexOf(ch); if (b >= 0) kbm |= 1 << b; } }
     K[o + K_KB] = kbm;
     K[o + K_LAND] = g.land ? 1 : 0;
+    K[o + K_TPX] = g.tp ? g.tp[0] : NaN; K[o + K_TPZ] = g.tp ? g.tp[1] : NaN;
     t += g.d;
     K[o + K_END] = t;
   }
@@ -173,6 +188,7 @@ export function createPlayer(sim, name) {
         if (K[o + K_CAM] >= 0) sim.cameraMode = K[o + K_CAM] | 0;
         if (K[o + K_SPORT] >= 0) sim.sport = K[o + K_SPORT] | 0;
         if (K[o + K_BOOST] >= 0) sim.boost = K[o + K_BOOST] | 0;
+        if (K[o + K_TPX] === K[o + K_TPX]) sim.teleport(K[o + K_TPX], K[o + K_TPZ]);
         if (K[o + K_LAND] > 0) sim.placeOnGround();
       }
       S[1] = k;

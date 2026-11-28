@@ -568,8 +568,11 @@ function prepareFrame() {
   fr[FO.flags] = OFF; fr[FO.mc + 19] = W_NEAR[2]; // FR.mc[4].w: the camera's nearest realm (trealm ablation)
   if (OFF & OFF_FAUNA) for (let i = 0; i < 4; i++) fr[FO.row + F.V2 * 4 + i] = 0; // no fauna anywhere (incl. jellies)
   const sim = R.sim;
+  // the drone's downwash on the surface (common.wgsl dwWind / dwWater): x, z, height above the surface, strength
+  if (sim) { fr[FO.dw] = sim.drone[0]; fr[FO.dw + 1] = sim.drone[2]; fr[FO.dw + 2] = sim.info[0]; fr[FO.dw + 3] = sim.info[22] * (OFF & OFF_DRONE ? 0 : 1); }
+  else { fr[FO.dw + 3] = 0; }
   if (sim) {
-    drone.update(sim, sim.cameraMode === 0 || OFF & OFF_DRONE ? 0 : 1);
+    drone.update(sim, sim.cameraMode === 0 || OFF & OFF_DRONE ? 0 : 1, OFF & OFF_DRONE ? 0 : 1);
     rings.update(sim);
     if (OFF & OFF_RINGS) rings.hide();
   }
@@ -1113,7 +1116,7 @@ async function capture(t) {
   while (pl.time() < t - 1e-9) {
     pl.update(dt); sim.step(dt);
     CLK[C_DT] = dt; CLK[C_TIME] += dt;
-    drone.update(sim, 1); rings.update(sim); // keeps prop angles and ring bursts on time
+    drone.update(sim, 1, 1); rings.update(sim); // keeps prop angles and ring bursts on time
   }
   cameraFromSim();
   await bakeAround(cam[0], cam[2]);
