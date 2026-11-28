@@ -37,7 +37,8 @@ const sim = createSim(world, opts);
   non-inlined function with doubles boxes them). Without it the sim calls `heightAt` per point.
 
 `opts` (all optional): `flightMode` (0), `cameraMode` (1 = chase), `spawn: [x, z]` (default: the tour's first
-realm, Home), `wind: [m/s, dirRad, gustiness 0..1]` (fixed wind instead of the realm table), `seed` (gust noise),
+realm, Home), `wind: [m/s, dirRad, gustiness 0..1]` (fixed wind instead of the realm table; the page takes it as
+`?wind=speed,dir,gust`), `seed` (gust noise),
 `hud: false`, `help: false` (HUD without the key-help line; the page shows its own start overlay).
 
 ## Per frame
@@ -74,12 +75,15 @@ is the slot of the ring with state 1 (or -1). The window slides as rings are pas
 next one), so re-read all valid slots each frame, or watch `sim._dbg.R.info[7]` (a version counter) to upload only
 on change.
 
-`sim.info` `Float32Array(20)`, named by the `INFO_*` exports of index.js:
+`sim.info` `Float32Array(26)`, named by the `INFO_*` exports of index.js:
 0 height above ground (m), 1 airspeed, 2 ground speed (horizontal), 3 vertical speed, 4 transit (boost) active,
 5 landed, 6 heading (yaw, rad), 7 gimbal pitch (rad, + up), 8-10 wind at the drone (world m/s), 11 realm id of
 the nearest curated cell, 12 rings passed, 13 crashes, 14 hover stick of the current airframe, 15 stick mode,
 16 teleports, 17 compass target (curated cell index, -1 when all visited), 18 compass bearing relative to the
-camera heading (rad, + = left), 19 its distance (km).
+camera heading (rad, + = left), 19 its distance (km), 20 vortex ring state 0..1 (fast straight descent through
+the own wake), 21 height above the take-off point (m), 22 downwash at the surface 0..~1.6 (thrust-to-weight over
+height; drives the water rings, spray and grass bend), 23 ground under the drone is water (0) or land (1),
+24 buffeting 0..1 (vortex ring plus rotor wash off the ground), 25 the GPS vertical speed reference (m/s).
 
 `sim.pilot` `Float32Array(3)`: line-of-sight pilot eye position (on the ground near the take-off spot, 1.7 m up;
 re-anchors 40 m behind the drone when it gets 300 m away, and on teleport/respawn). Use it as the VR
@@ -92,6 +96,16 @@ line-of-sight origin.
   position, velocity and attitude, with motors at the new airframe's hover).
 - `sim.cameraMode`: 0 FPV, 1 chase (default), 2 line of sight. Writable.
 - `sim.sport`: 0 Normal / 1 Sport (GPS). `sim.boost`: 1 holds boost/transit (ORed with the boost key/button).
+- GPS vertical: the climb stick commands a rate (Normal 5 up / 3.5 down, Sport 7 / 5 m/s) through a
+  jerk-limited reference (Normal about 13 m/s^2 up, 7.5 down), so the drone reaches the rate in about 0.5 s and
+  stops with a few cm of overshoot; altitude hold locks when the stick centres and the drone is slow. On the
+  ground, a climb input spools the motors (0.45 s), lifts off and holds 1.2 m if the stick is released.
+- Physics around the vertical: ground effect within about two rotor diameters (Sanchez-Cuevas multirotor
+  model), vortex ring state when descending faster than about one induced velocity with little forward speed
+  (lift loss and buffeting, gone with forward speed or a climb), seeded turbulence near the ground and in the
+  vortex ring, wind stronger with height (log profile).
+- `sim.placeOnGround()`: put the drone on the surface at its current x, z, landed with motors stopped (scripts,
+  tests); also anchors the line-of-sight pilot and the take-off point.
 - `sim.teleport(x, z)`: safe hover 12 m above the highest surface within 20 m, facing the nearest ring; resets
   the ring line to the nearest ring and re-anchors the line-of-sight pilot.
 - `sim.jumpToRealm(realmId)`: teleport to the first curated cell with that realm id and start its rings.

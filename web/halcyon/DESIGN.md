@@ -140,8 +140,9 @@ WGSL bake agree to within centimetres. The harness has a test that reads back a 
 ## 7. Flight model
 
 Fixed 240 Hz substeps, rigid body, quaternion attitude. Thrust along body-up with first-order motor lag (~60 ms),
-quadratic drag (higher from the side and from above), gravity, ground effect within 0.5 m, gentle realm-set wind
-with gusts. Mass and thrust model a 5-inch-class quad for Acro and a 250 g camera drone for the other modes.
+quadratic drag (higher from the side and from above), gravity, multirotor ground effect within about two rotor
+diameters, vortex ring state in a fast straight descent, gentle realm-set wind with gusts, stronger with height
+(log profile). Mass and thrust model a 5-inch-class quad for Acro and a 250 g camera drone for the other modes.
 
 | Mode | What it is | Sticks |
 |------|-----------|--------|
