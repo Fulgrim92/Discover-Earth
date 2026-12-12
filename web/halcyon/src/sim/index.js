@@ -365,7 +365,7 @@ export function createSim(world, opts) {
     M[M_LANDED] = D.st.landed;
 
     // camera
-    CAM.ARG[0] = F[F_DT]; CAM.ARG[1] = F[F_GIMBAL]; CAM.ARG[4] = D.S[D.S_AZ]; CAM.ARG[5] = D.S[D.S_BUFFET];
+    CAM.ARG[0] = F[F_DT]; CAM.ARG[1] = F[F_GIMBAL]; CAM.ARG[2] = D.S[D.S_GHERE]; CAM.ARG[4] = D.S[D.S_AZ]; CAM.ARG[5] = D.S[D.S_BUFFET];
     CAM.update(sim.cam, sim.cameraMode, M[M_MODE], rp, rq, D.v, D.st.crashed);
     sim.pilot[0] = CAM.pilot[0]; sim.pilot[1] = CAM.pilot[1]; sim.pilot[2] = CAM.pilot[2];
 

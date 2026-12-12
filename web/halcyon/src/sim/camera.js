@@ -17,14 +17,17 @@ export const EYE = 1.7;             // pilot eye height in line of sight
 export const LOS_REANCHOR = 300;    // m: beyond this the pilot walks up to 40 m behind the drone
 export const LOS_EMAX = 30 * DEG;   // the screen's line-of-sight view never looks up more than this (steps back)
 
-// update(): [dt, gimbal pitch (rad), -, -, drone vertical acceleration (m/s^2), vortex-ring buffet -1..1];
+// update(): [dt, gimbal pitch (rad), ground height under the drone (m), -, drone vertical acceleration (m/s^2),
+// vortex-ring buffet -1..1];
 // anchorPilot(): [x, z, yaw]
 export const ARG = new Float64Array(6);
 export const pilot = new Float64Array(3); // line-of-sight eye position (world)
 const chaseOff = new Float64Array(3);
-const S = new Float64Array(16);
-const S_CHASEYAW = 0, S_INIT = 1, S_LOSFOV = 2, S_PSI = 3, S_ANG = 4, S_CY = 5, S_CVY = 6, S_GB = 7, S_GBV = 8, S_AZF = 9, S_GANG = 10
-const S_LBACK = 11, S_LHX = 12, S_LHZ = 13, S_LOW = 14; // line of sight: step back (m), its direction; chase: near-ground share
+const S = new Float64Array(20);
+const S_CHASEYAW = 0, S_INIT = 1, S_LOSFOV = 2, S_PSI = 3, S_ANG = 4, S_CY = 5, S_CVY = 6, S_GB = 7, S_GBV = 8, S_AZF = 9, S_GANG = 10;
+// S_LOW: chase near-ground share; S_LBACK: line-of-sight step back (m), S_LHX/Z its direction, S_LGX/Z/Y: where and
+// how high the ground was last queried behind the pilot (a query only when the view has moved 4 m)
+const S_LOW = 11, S_LBACK = 12, S_LHX = 13, S_LHZ = 14, S_LGX = 15, S_LGZ = 16, S_LGY = 17;
 // S_CY/S_CVY: chase camera height and its vertical speed (spring-damper); S_GB/S_GBV: gimbal nod (rad) and its rate;
 // S_AZF: the vertical acceleration the gimbal feels (smoothed)
 export const CHASE_W = 4.2, CHASE_Z = 0.72, CHASE_VFF = 0.8; // rad/s, damping ratio, share of the drone's climb fed forward
@@ -56,7 +59,7 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
     S[S_CHASEYAW] = psi; S[S_LOSFOV] = 50 * DEG;
     chaseOff[0] = Math.sin(psi) * 3.2; chaseOff[1] = 1.0; chaseOff[2] = Math.cos(psi) * 3.2;
     S[S_CY] = rp[1] + (flightMode === 2 ? 0.8 : 1.0); S[S_CVY] = vel[1]; S[S_GB] = 0; S[S_GBV] = 0; S[S_AZF] = 0;
-    S[S_LOW] = -1; // set from the first frame's height (no climb of the camera on a snap)
+    S[S_LOW] = 0; S[S_LGX] = 1e9; S[S_LGY] = 0;
     S[S_INIT] = 1;
   }
   let e = psi - S[S_CHASEYAW]; e -= TWO_PI * Math.round(e / TWO_PI);
@@ -104,19 +107,17 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
     chaseOff[1] += ((flightMode === 2 ? 0.8 : 1.0) - chaseOff[1]) * k6;
     chaseOff[2] += (Math.cos(cy) * dist - chaseOff[2]) * k6;
     px = rp[0] + chaseOff[0]; py = S[S_CY]; pz = rp[2] + chaseOff[2];
-    T.TQ[0] = px; T.TQ[1] = pz; T.TQ[2] = rp[0]; T.TQ[3] = rp[2]; T.query(2);
     // near the ground (take-off, landing, skimming) the camera rises over the grass and looks down at the drone
-    // from a little closer, the way a person stands over a drone on its pad: from 0.6 m it sat among the grass
-    // blades with the drone a dark dot between them. Height above the ground under the drone: 0 m -> 0.4 m higher
-    // and 1.9 m closer (1.3 m behind, 1.4 m above it, 50 deg lens), fading out by 6 m
-    const agl = rp[1] - (T.TG[1] > 0 ? T.TG[1] : 0);
-    const lowK = agl < 6 ? 1 - agl / 6 : 0;
+    // from closer, the way a person stands over a drone on its pad: from 0.6 m it sat among the grass blades with
+    // the drone a dark dot between them. Height above the ground under the drone (ARG[2], from the sim: no extra
+    // terrain query): 0 m -> 1.3 m behind and 1.4 m above it with a 50 deg lens, fading out by 6 m
+    const lowK = Math.min(1, Math.max(0, 1 - (rp[1] - Math.max(ARG[2], 0)) / 6)); // (no ternary with a constant arm: it boxes)
     const low = lowK * lowK * (3 - 2 * lowK);
-    if (S[S_LOW] < 0) S[S_LOW] = low; else S[S_LOW] += (low - S[S_LOW]) * k3;
-    px -= chaseOff[0] * 0.6 * S[S_LOW]; pz -= chaseOff[2] * 0.6 * S[S_LOW];
-    py += 0.4 * S[S_LOW];
-    const g = (T.TG[0] > 0 ? T.TG[0] : 0) + 1.2;
-    if (py < g) { py = g; if (S[S_CY] < g) S[S_CY] = g; if (S[S_CVY] < 0) S[S_CVY] = 0; }
+    S[S_LOW] += (low - S[S_LOW]) * k3;
+    px -= chaseOff[0] * 0.6 * S[S_LOW]; pz -= chaseOff[2] * 0.6 * S[S_LOW]; py += 0.4 * S[S_LOW];
+    T.TQ[0] = px; T.TQ[1] = pz; T.query(1);
+    const g = (T.TG[0] > 0 ? T.TG[0] : 0) + 0.6 + 0.6 * S[S_LOW];
+    if (py < g) { py = g; S[S_CY] = g; if (S[S_CVY] < 0) S[S_CVY] = 0; }
     // look a little ahead of the drone along its velocity
     t3[0] = rp[0] + vel[0] * 0.08 - px; t3[1] = rp[1] + 0.25 * (1 - S[S_LOW]) + vel[1] * 0.04 - py; t3[2] = rp[2] + vel[2] * 0.08 - pz;
     qlook(qc, t3);
@@ -134,32 +135,31 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
     // looks up more than LOS_EMAX: the land under the horizon stays in the frame as a reference for height and
     // distance (straight up, the old view was all sky with a 2-pixel drone). sim.pilot itself does not move: the
     // VR line of sight stands at the pilot spot as before
-    let hx = rp[0] - pilot[0], hz = rp[2] - pilot[2];
-    let hd = Math.sqrt(hx * hx + hz * hz);
-    if (hd > 0.5) { S[S_LHX] = hx / hd; S[S_LHZ] = hz / hd; } else if (S[S_LHX] === 0 && S[S_LHZ] === 0) { S[S_LHZ] = -1; }
-    const dyp = rp[1] - pilot[1];
-    const back = Math.max(0, dyp / Math.tan(LOS_EMAX) - hd);
+    const ex = rp[0] - pilot[0], ez = rp[2] - pilot[2];
+    const hd0 = Math.sqrt(ex * ex + ez * ez) + 1e-6;
+    const hk = Math.min(1, Math.max(0, hd0 - 0.5)); // keeps the last direction while the drone is over the pilot
+    S[S_LHX] += (ex / hd0 - S[S_LHX]) * hk; S[S_LHZ] += (ez / hd0 - S[S_LHZ]) * hk;
+    const hl = Math.sqrt(S[S_LHX] * S[S_LHX] + S[S_LHZ] * S[S_LHZ]) + 1e-9;
+    const back = Math.max(0, (rp[1] - pilot[1]) / Math.tan(LOS_EMAX) - hd0);
     S[S_LBACK] += (back - S[S_LBACK]) * k3;
-    px = pilot[0] - S[S_LHX] * S[S_LBACK]; pz = pilot[2] - S[S_LHZ] * S[S_LBACK]; py = pilot[1];
-    if (S[S_LBACK] > 0.5) {
-      T.TQ[0] = px; T.TQ[1] = pz; T.query(1);
-      const g = (T.TG[0] > 0 ? T.TG[0] : 0) + EYE;
-      if (py < g) py = g;
-    }
+    px = pilot[0] - S[S_LHX] / hl * S[S_LBACK]; pz = pilot[2] - S[S_LHZ] / hl * S[S_LBACK];
+    // the ground behind the pilot: queried again only when the view has moved 4 m (a terrain query costs)
+    const mq = Math.abs(px - S[S_LGX]) + Math.abs(pz - S[S_LGZ]);
+    if (mq > 4) { T.TQ[0] = px; T.TQ[1] = pz; T.query(1); S[S_LGX] = px; S[S_LGZ] = pz; S[S_LGY] = Math.max(T.TG[0], 0) + EYE; }
+    py = Math.max(pilot[1], S[S_LGY] * Math.min(1, S[S_LBACK]));
     t3[0] = rp[0] - px; t3[1] = rp[1] - py; t3[2] = rp[2] - pz;
-    hd = Math.sqrt(t3[0] * t3[0] + t3[2] * t3[2]);
+    const hd = Math.sqrt(t3[0] * t3[0] + t3[2] * t3[2]) + 1e-6;
     const d = Math.sqrt(hd * hd + t3[1] * t3[1]);
     const el = Math.atan2(t3[1], hd);
     // field of view: wide enough to keep ~18 m of scene round the drone, and to reach down to the horizon when the
     // drone is up in the sky (fx/drone.js draws a far drone larger so it stays a shape at that width), 8-55 deg
-    const want = Math.min(55 * DEG, Math.max(8 * DEG, 2 * Math.atan(9 / (d > 0.1 ? d : 0.1)), (el + 3 * DEG) / 0.85));
+    const want = Math.min(55 * DEG, Math.max(8 * DEG, 2 * Math.atan(9 / Math.max(d, 0.1)), (el + 3 * DEG) / 0.85));
     S[S_LOSFOV] += (want - S[S_LOSFOV]) * k3;
     const fv = S[S_LOSFOV];
     // aim: at the drone, or lower so the bottom of the frame holds the horizon, with the drone kept in the upper part
     const c = Math.max(el - 0.35 * fv, Math.min(el, 0.5 * fv - 3 * DEG));
-    const cc = Math.cos(c);
-    if (hd > 0.05) { t3[0] = t3[0] / hd * cc; t3[2] = t3[2] / hd * cc; } else { t3[0] = S[S_LHX] * cc; t3[2] = S[S_LHZ] * cc; }
-    t3[1] = Math.sin(c);
+    const cc = Math.cos(c) / hd;
+    t3[0] *= cc; t3[2] *= cc; t3[1] = Math.sin(c);
     qlook(qc, t3);
     out[7] = fv;
   }
