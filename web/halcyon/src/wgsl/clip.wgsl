@@ -140,7 +140,10 @@ fn surfSwash(p: vec2f, h: f32, sf: ShoreF, amp: f32, t: f32) -> vec3f {
   let lace = sstep(0.12, 0.0, abs(h - z)) * mix(1.0, 0.4, sstep(0.25, 0.6, f)) * sstep(-0.1, 0.5, vn(p * 1.3, 564u))
            + sheet * 0.35 * exp(-4.0 * f) * sstep(0.1, 0.6, vn(p * 0.9 + vec2f(0.0, f * 2.0), 565u));
   let wetS = sstep(R + 0.25, R * 0.75, h);
-  return vec3f(sheet, clamp(lace, 0.0, 1.0), wetS);
+  // the foam lace only where swell reaches the shore: on a sheltered tidal flat a hair above the sea, every little
+  // rise crossed the lace band and the cove was drawn over with dotted white contour lines
+  let reach = sstep(0.05, 0.35, sf.expo * amp);
+  return vec3f(sheet * mix(0.3, 1.0, reach), clamp(lace, 0.0, 1.0) * reach, wetS);
 }
 // cliff spray (DESIGN 12): bursts where a breaker hits an exposed steep shore, and mist drifting downwind.
 // y is the height above the still water. Returns spray density 0..1 on a surface at (p, y).

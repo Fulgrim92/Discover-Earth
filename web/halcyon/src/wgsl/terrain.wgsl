@@ -710,11 +710,21 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let tuff = sstep(tb + aaH, tb - aaH * 0.5, z);
     let topR = sstep(thick - 2.5, thick - 0.6, z);  // rubbly, browner flow top
     var bas = M1v.rgb * flowT * rd.x * vec3f(0.92, 0.95, 1.02);
-    bas = mix(bas, bas * vec3f(1.25, 1.08, 0.9), topR * 0.6);
+    bas = mix(bas, bas * vec3f(1.2, 1.06, 0.92), topR * 0.4);
     bas = mix(bas, vec3f(0.085, 0.055, 0.045) * (0.8 + 0.4 * rd.x), tuff * 0.8);
-    // the recess: the face of the tuff bed is set back and shadowed; its top edge throws a dark line
-    bas *= 1.0 - 0.35 * tuff * sstep(0.3, 0.6, slope);
-    dg += vec3f(down.x, 0.0, down.y) * (tuff * 0.6 - topR * 0.25) * sstep(0.3, 0.6, slope) * bl(1.5, fp);
+    // the recess: the soft tuff weathers back under the massive flow above, a set-back band, not a painted line.
+    // Its profile s(z) (0 on the face, 1 at full depth) steps in from the flow below and out under the overhang:
+    // where s rises with height the rock faces up (a rubbly tread), where it falls it faces down (the dark underside
+    // of the flow above); the back of the recess sees little sky and no sun
+    let stp = sstep(0.0, max(0.35, aaH), z) * tuff;
+    let zr = z + max(0.25, aaH);
+    let stp2 = sstep(0.0, max(0.35, aaH), zr) * sstep(tb + aaH, tb - aaH * 0.5, zr);
+    let dsdz = (stp2 - stp) / max(0.25, aaH); // d(setback)/d(height)
+    let onWall = sstep(0.3, 0.6, slope);
+    bas *= 1.0 - (0.6 * stp + 0.2 * max(-dsdz, 0.0)) * onWall;
+    // (dg.y > 0 tips the wall's normal down: dg.y = -ds/dz with a recess ~1.2 m deep)
+    dg += vec3f(0.0, -1.2 * clamp(dsdz, -1.5, 1.5), 0.0) * onWall * bl(1.0, fp);
+    dg += vec3f(down.x, 0.0, down.y) * (-topR * 0.25) * onWall * bl(1.5, fp);
     // columns: vertical joints in flows thicker than 9 m
     let wcol = bl(2.0, fp) * sstep(8.0, 12.0, thick) * (1.0 - tuff) * (1.0 - topR);
     if (wcol > 0.0) {
@@ -1229,6 +1239,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let wallW = sstep(0.5, 2.5, rimD) * sstep(0.97, 0.88, fr) * sstep(0.02, 0.1, mB.z) * sstep(0.06, 0.2, slope);
     // on a wall, xz noise would draw vertical streaks: the wall's own noise runs along it (u) and along the beds
     dg -= vec3f(gd.y, 0.0, gd.z) * wallW * wCanyon;
+    // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
+    // lean from the scallops (+ lean tips the normal down, under an overhang)
+    // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
+    // turns from texel to texel on a wall a few texels across
+    let mqv = 0.045 * vec2f(vn(p.xz * (1.0 / 85.0), 478u), vn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
+    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(vn(p.xz * (1.0 / 900.0), 413u), vn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
+    let sn1 = vnoised(sq1, 415u);
+    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(vn(p.xz * (1.0 / 380.0), 423u), vn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
+    let sn2 = vnoised(sq2, 425u);
+    let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
+    let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
+    let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
+    let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
+    let hd = -sg / max(length(sg), 1e-6);
+    // how squarely the wall faces the eye: seen along a slot, any family of bed lines converges on its vanishing
+    // point as rays, so the fine beds fade where the wall is seen edge-on (their spacing on screen collapses there)
+    let wFace = sstep(0.08, 0.35, abs(dot(vec3f(hd.x, 0.0, hd.y), V)));
     // (3D: the contour coordinate u turns with the baked gradient, texel by texel, and would print blocks)
     let wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
     // beds: height warped by a slow wave along the wall, so the lines flow round the curves
@@ -1254,39 +1281,32 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // 0.5 m mesh facets; there a world-space grain stretched along the beds keeps the rock textured: thin wavy
     // laminae from a 3D noise, which no facet bends into a line)
     let nearF = mix(0.35, 1.0, sstep(4.0, 16.0, dist));
-    var grain = 0.0;
+    var grain = 0.0; var grainN = vec3f(0.0);
     let wgr = bl(0.5, fp) * (1.0 - sstep(10.0, 30.0, dist));
     if (wgr > 0.0) {
-      grain = (vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6)).x * 0.7 +
-        vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
+      let g1 = vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6));
+      grain = (g1.x * 0.7 + vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
+      // (and the wall's relief: the laminae stand out as fine ribs, so a near wall is not a smooth plaster sheet;
+      // the wall's normal is its own sculpted one, gWallN, so the relief goes there)
+      grainN = g1.yzw * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6) * (0.02 * wgr);
     }
-    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF * mix(1.0, wFace, wallW) + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
     let lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
     let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * vn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
-    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * vn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD));
+    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * vn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD) * mix(0.4, 1.0, wFace));
     let grv = wallW * (0.12 * mix(cos(bwA * (6.2832 / 1.7)), cos(bwB * (6.2832 / 1.5)), sB) * bl(1.7, fp) + 0.04 * mix(cos(bwA * (6.2832 / 0.45)), cos(bwB * (6.2832 / 0.45)), sB) * bl(0.45, fp * 2.5));
     dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
-    // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
-    // lean from the scallops (+ lean tips the normal down, under an overhang)
-    // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
-    // turns from texel to texel on a wall a few texels across
-    let mqv = 0.045 * vec2f(vn(p.xz * (1.0 / 85.0), 478u), vn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
-    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(vn(p.xz * (1.0 / 900.0), 413u), vn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
-    let sn1 = vnoised(sq1, 415u);
-    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(vn(p.xz * (1.0 / 380.0), 423u), vn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
-    let sn2 = vnoised(sq2, 425u);
-    let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
-    let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
-    let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
-    let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
-    let hd = -sg / max(length(sg), 1e-6);
     // (and it rounds into the floor at the base, so the floor's sawtooth edge meets a wall lit like the floor)
-    let wny = 0.12 - 0.9 * (lean + grv * nearF) + 1.6 * sstep(0.78, 0.97, fr);
+    let wny = 0.12 - 0.9 * (lean + grv * nearF * wFace) + 1.6 * sstep(0.78, 0.97, fr) + 5.0 * sstep(0.94, 1.0, fr);
     gWallD = rimD;
-    gWallN = vec4f(normalize(vec3f(hd.x, wny, hd.y)), wallW * wCanyon);
+    // (its weight runs on down to the floor, where wny has turned it up: the wall mask's own cut-offs, by depth
+    // fraction and by the per-texel slope, let the mesh's texel facets through at the foot of the wall as stair-step
+    // blocks)
+    let wallN = sstep(0.5, 2.5, rimD) * sstep(0.02, 0.1, mB.z) * max(sstep(0.06, 0.2, slope), sstep(0.8, 0.95, fr));
+    gWallN = vec4f(normalize(normalize(vec3f(hd.x, wny, hd.y)) - grainN), wallN * wCanyon);
     gWallL = max(gWallN.w, slot * sstep(6.0, 12.0, rimD));
     // under the lip: no sky, darker
     ss *= 1.0 - 0.3 * wallW * lipZ;
@@ -1319,7 +1339,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
     var cc = mix(ss, sr, top);
     // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
-    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8 + 0.06 * wN, 0.97, fr), sstep(0.2, 0.06, slope)));
+    cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8 + 0.06 * wN, 0.97, fr), sstep(0.2, 0.06, slope) * sstep(0.6, 0.85, fr))); // (the slope term only low in the slot: per texel, it drew the floor's edge as a sawtooth up the wall)
     // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
     // side; thicker where sand gathers
     let jq = p.xz * (1.0 / 11.0);
@@ -1422,16 +1442,21 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var snowF = 0.0;
     if (cover > 0.01) {
       let ex = vec2f(1.0, 0.0); let ez = vec2f(0.0, 1.0);
-      let g24 = vec2f(clipH(l0, p.xz + ex * 24.0) - clipH(l0, p.xz - ex * 24.0), clipH(l0, p.xz + ez * 24.0) - clipH(l0, p.xz - ez * 24.0)) * (1.0 / 48.0);
       let g80 = vec2f(clipH(l0, p.xz + ex * 80.0) - clipH(l0, p.xz - ex * 80.0), clipH(l0, p.xz + ez * 80.0) - clipH(l0, p.xz - ez * 80.0)) * (1.0 / 160.0);
-      let s24 = length(g24); let s80 = length(g80); // tangent of the slope at each baseline
+      let s80 = length(g80); // tangent of the slope over 80 m
+      // (the 24 m slope is the clip level's own gradient now: the ledges come from the rock's facets, so the 24 m
+      // taps only told the sheerest walls apart, and four height gathers per snowy pixel paid for that)
+      let s24 = length(cd.yz);
       // (a cap only on the convex shoulders: a gentle bench mid-face is a ledge, not a summit)
       let cap = sstep(0.5, 0.3, s80 + 0.3 * sR45 + 0.1 * sR) * sstep(0.08, -0.06, conc + 0.05 * sR45);
-      // ledges: horizontal bands (following the contours, gently warped), held where the face is locally flatter
-      let lph = (h + 14.0 * vn(p.xz * (1.0 / 110.0), 620u) + 4.0 * vn(p.xz * (1.0 / 35.0), 621u)) * (1.0 / 24.0);
-      let lines = sstep(0.6, 0.9, sin(lph * 6.2832)) * bl(24.0, fp);
+      // ledges: snow holds where the broken rock itself turns flatter, the mesh plus the fracture facets and ribs of
+      // this pixel (~50 deg and gentler), more readily where the face is flatter than its 80 m trend (a slope break).
+      // So a patch takes the outline of its shelf and stops at the crease above and below it. (The old ledges were
+      // sine bands of warped height every 24 m, laid on the face regardless of its shape: across a couloir they drew
+      // the white rungs of a ladder.)
+      let nR = normalize(gn - (dg - gn * dot(dg, gn)));
       let bench = sstep(-0.25, 0.1, s80 - s24 + 0.15 * sR45);
-      let ledge = lines * sstep(0.15, 0.5, bench + 0.25 * sR);
+      let ledge = sstep(0.45, 0.62, nR.y + 0.06 * sR + 0.1 * bench);
       // couloirs: long streaks down the gullies (concavity plus the fall-line noise)
       // (a 40 m x 260 m noise stretched down the fall line, unfiltered: it must survive the coarse bake far off)
       // (its zero sheets cut the faces in thin lines down the fall line; the gullies widen them)
@@ -1461,7 +1486,10 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       // ragged, streaky edges on the faces: the pack thins out down the grooves first, and bare rock shows in some
       // runnels inside it (no clean outline pasted on the rock)
       snowF *= sstep(-0.35, 0.25, flv + 1.6 * (snowF - 0.5));
-      snowAt = 1.0 + 0.12 * flv + 0.05 * nS;
+      // (and the pack is not one white: older firn and wind-blown grit in streaks and patches, fresher snow in the
+      // hollows; mid-summer mountain snow is ~0.6-0.8, not the 0.9 of a fresh fall, which sat on the tone curve's
+      // shoulder where a sunlit field has no detail left)
+      snowAt = (1.0 + 0.12 * flv + 0.05 * nS) * (0.86 + 0.14 * sstep(-0.7, 0.7, sR + 0.4 * max(conc, 0.0) * 4.0));
       let wd = vec2f(0.83, 0.55); let wp = vec2f(-wd.y, wd.x);
       let wDr = bl(26.0, fp);
       if (wDr > 0.0) {
@@ -1477,7 +1505,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
         dg += vec3f(gS.x, 0.0, gS.y) * snowF * wSg * (0.4 + 0.6 * scour);
       }
     }
-    let snowC = M2v.rgb * snowAt * (0.86 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)) * mix(vec3f(1.0), vec3f(0.9, 0.94, 0.98), scour * 0.7);
+    let snowC = M2v.rgb * snowAt * (0.84 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)) * mix(vec3f(1.0), vec3f(0.9, 0.94, 0.98), scour * 0.7);
     ac = mix(ac, snowC, snowF);
     // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;

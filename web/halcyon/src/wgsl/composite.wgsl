@@ -200,7 +200,10 @@ fn reflectRay(P: vec3f, R: vec3f, rw: RWt, pix: f32) -> vec3f {
     let sc = KLr.col;
     let I = rowv(S3).w;
     let amb = mix(rowv(S3).rgb, rowv(S2).rgb, 0.55) * I * rowv(S6).x + rowv(S7).rgb * rowv(S7).w;
-    c = alb * (sc * max(dot(n, L), 0.0) * 0.8 + amb);
+    // with the terrain's baked sun shadow and sky visibility (one fetch): unshadowed, a cliff in its own shade
+    // mirrored as sunlit turf, and wave normals swapping it with the sky marbled shallow coves green and white
+    let shd = clipSH(l, hp.xz);
+    c = alb * (sc * max(dot(n, L), 0.0) * 0.8 * shd.x + amb * mix(0.45, 1.0, shd.y));
     let m6 = bf(rq, M6);
     c += m6.rgb * m6.w * (mb.y + mb.x + ma.w * 0.5) * 0.8;
     c = mix(skyC, applyFog(c, P, R, t), cover);

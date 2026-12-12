@@ -112,6 +112,11 @@ the grooves), and its terminator softens into a blue-white band (light walks thr
 Slot canyon beds are cross-bedded in short dipping sets: level beds running the length of a slot converged on the
 vanishing point as rays. Cloud march jitter is hashed white noise (no interleaved-gradient lattice without a
 temporal filter), and the clouds in a mirror are filtered over a wider, rotated ring.
+Snow holds on the rock's own shelves (where the mesh plus its fracture facets turn flatter than ~50 deg), not on
+height bands laid over the face; mountain snow in summer is firn of albedo ~0.6-0.8 with grit streaks, and Alpine
+exposes 0.3 EV lower so a sunlit snowfield sits below the tone curve's shoulder. Ash beds in the Home basalt are
+recesses (a tread lit from above, a dark overhang), the mirrored land is lit with its baked shadow, and the swash
+lace needs swell that reaches the shore.
 
 ## 6. Rendering architecture
 
