@@ -391,6 +391,9 @@ struct VO { @builtin(position) pos: vec4f }
     // of ridges and clouds cut darker rays into it (adding a lit-air glow on top doubled the glare round the sun)
     let shaft = sunCol() * ph * sstep(0.004, 0.03, ph) * air * rowv(F2).w * 0.35;
     col = max(col - shaft * (1.0 - sh), col * 0.4);
+    // open sky round the sun keeps half the old glow: the aerosol aureole (and a lens's veiling glare) that the
+    // LUT's clean air lacks; without it a low sun just off frame left the sky beside it flat
+    if (isSky) { col += shaft * sh * 0.5; }
   }
   col = rainNear(col, d, pix);
   return vec4f(col, 1.0);
