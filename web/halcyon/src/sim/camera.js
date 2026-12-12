@@ -107,20 +107,20 @@ export function update(out, camMode, flightMode, rp, rq, vel, crashed) {
     T.TQ[0] = px; T.TQ[1] = pz; T.TQ[2] = rp[0]; T.TQ[3] = rp[2]; T.query(2);
     // near the ground (take-off, landing, skimming) the camera rises over the grass and looks down at the drone
     // from a little closer, the way a person stands over a drone on its pad: from 0.6 m it sat among the grass
-    // blades with the drone a dark dot between them. Height above the ground under the drone: 0 m -> 0.6 m higher
-    // and 1.4 m closer (1.8 m behind, 1.6 m above it), fading out by 6 m
+    // blades with the drone a dark dot between them. Height above the ground under the drone: 0 m -> 0.4 m higher
+    // and 1.9 m closer (1.3 m behind, 1.4 m above it, 50 deg lens), fading out by 6 m
     const agl = rp[1] - (T.TG[1] > 0 ? T.TG[1] : 0);
     const lowK = agl < 6 ? 1 - agl / 6 : 0;
     const low = lowK * lowK * (3 - 2 * lowK);
     if (S[S_LOW] < 0) S[S_LOW] = low; else S[S_LOW] += (low - S[S_LOW]) * k3;
-    px -= chaseOff[0] * 0.45 * S[S_LOW]; pz -= chaseOff[2] * 0.45 * S[S_LOW];
-    py += 0.6 * S[S_LOW];
+    px -= chaseOff[0] * 0.6 * S[S_LOW]; pz -= chaseOff[2] * 0.6 * S[S_LOW];
+    py += 0.4 * S[S_LOW];
     const g = (T.TG[0] > 0 ? T.TG[0] : 0) + 1.2;
     if (py < g) { py = g; if (S[S_CY] < g) S[S_CY] = g; if (S[S_CVY] < 0) S[S_CVY] = 0; }
     // look a little ahead of the drone along its velocity
     t3[0] = rp[0] + vel[0] * 0.08 - px; t3[1] = rp[1] + 0.25 * (1 - S[S_LOW]) + vel[1] * 0.04 - py; t3[2] = rp[2] + vel[2] * 0.08 - pz;
     qlook(qc, t3);
-    out[7] = FOV_CHASE;
+    out[7] = FOV_CHASE - 15 * DEG * S[S_LOW]; // and a longer lens there: the drone fills ~15 % of the frame height
   } else {
     // line of sight: re-anchor when the drone is too far to read
     const dx = rp[0] - pilot[0], dz = rp[2] - pilot[2];
