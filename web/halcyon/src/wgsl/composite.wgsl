@@ -22,7 +22,7 @@ fn cloudUp(pix: vec2f, dist: f32) -> CUp {
   let ic = vec2i(floor(pix / S));
   var o: CUp;
   o.front = vec4f(0.0); o.refl = vec4f(0.0);
-  var ws = 0.0; var wr = 0.0; var best = 1e9;
+  var ws = 0.0; var wr = 0.0; var best = 1e9; var wbs = 0.0;
   var nf = vec4f(0.0); var nr = vec4f(0.0);
   for (var k = 0; k < 9; k++) {
     let off = vec2i(k % 3 - 1, k / 3 - 1);
@@ -36,13 +36,27 @@ fn cloudUp(pix: vec2f, dist: f32) -> CUp {
     // the mirrored clouds hardly depend on how far the water is: along grazing water the depth of neighbouring
     // rows differs a lot, and the depth weight made the reflection nearest-neighbour blocky (Aurora Ice); only a
     // jump to land or sky rejects a tap here
-    let wrf = wb * (1.0 - sstep(0.7, 3.0, rel));
+    let wrf = wb * (1.0 - sstep(0.7, 3.0, rel)); wbs += wb;
     let cf = textureLoad(cloudT, q, 0); let cr = textureLoad(cloudR, q, 0);
     o.front += cf * w; o.refl += cr * wrf; ws += w; wr += wrf;
     if (rel < best) { best = rel; nf = cf; nr = cr; }
   }
   if (ws < 0.01) { o.front = nf; } else { o.front /= ws; }
   if (wr < 0.01) { o.refl = nr; } else { o.refl /= wr; }
+  // the mirrored clouds once more over a ring twice as wide (six bilinear taps, turned by a per-pixel hash so the
+  // ring prints no pattern): a brine film or a ruffled lake never mirrors as sharply as glass, and a cloud's eroded
+  // base, seen this far through the mirror, is finer than the cloud pass resolves (one 3x3 per pixel left it
+  // mottled); only where some mirrored cloud is near and no tap of the 3x3 crossed a silhouette
+  if (o.refl.a > 0.004 && wr > 0.97 * wbs) {
+    let uc = pix / (S * vec2f(hs));
+    let a0 = hf(i32(pix.x), i32(pix.y), 821u) * 1.0472;
+    var r2 = vec4f(0.0);
+    for (var k = 0; k < 6; k++) {
+      let an = a0 + f32(k) * 1.0472;
+      r2 += textureSampleLevel(cloudR, linS, uc + vec2f(cos(an), sin(an)) * (1.8 / vec2f(hs)), 0.0);
+    }
+    o.refl = mix(o.refl, r2 * (1.0 / 6.0), 0.6);
+  }
   return o;
 }
 

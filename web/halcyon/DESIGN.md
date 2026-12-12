@@ -103,6 +103,16 @@ per-realm grade (lift/gamma/gain tint) -> blue-noise dither. Chosen by render (2
 colour profile; the old punchy look (1.25x, 1.12, mixed 40 % with Neutral) turned turf lime and lagoons neon. Bloom is wide and subtle (threshold-free, energy
 conserving, ~4% mix) except emissives, which are allowed to sing.
 
+Rock and snow (2026-12-12): every rock face carries 3D fracture facets at 30 m and 10 m (terrain.wgsl rockDetail:
+ridged noise, so each facet is a lit or shaded plane with a dark joint at its crease and its own tone), so a cliff
+reads as broken stone from a few kilometres in, not smooth plastic; top-down baked noise is kept off steep faces,
+where it smears into vertical streaks. Snow is a pack, not paint: it smooths the rock under it and takes its own
+wind relief (drifts across the wind, sastrugi, spindrift flutes down steep faces, ragged edges that thin out down
+the grooves), and its terminator softens into a blue-white band (light walks through the grains and loses red).
+Slot canyon beds are cross-bedded in short dipping sets: level beds running the length of a slot converged on the
+vanishing point as rays. Cloud march jitter is hashed white noise (no interleaved-gradient lattice without a
+temporal filter), and the clouds in a mirror are filtered over a wider, rotated ring.
+
 ## 6. Rendering architecture
 
 All HDR in `rgba16float`. Reverse-Z depth. One frame, per view:

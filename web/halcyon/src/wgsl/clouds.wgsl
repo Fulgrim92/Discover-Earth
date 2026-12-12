@@ -511,11 +511,16 @@ struct CF { @location(0) front: vec4f, @location(1) refl: vec4f, @location(2) di
   let dist = min(min(d00, d10), min(d01, d11));
   // each low-res ray goes through a jittered point of its block: a hard cloud edge turns into fine dither that the
   // upsample's filter averages out, instead of a staircase of SxS blocks
-  let sj = vec2f(ign(in.pos.xy + vec2f(17.0, 59.0)), ign(in.pos.xy + vec2f(83.0, 29.0))) - 0.5;
+  // (hashed white noise, which the upsample's Gaussian turns into a fine grain: the interleaved gradient noise used
+  // before repeats every ~2 low-res pixels along x, and with no temporal filter to average it a cloud read as a
+  // lattice of dots with stair-stepped edges, a blocky mosaic in the Mirror Salt sky and its reflection. Stratifying
+  // per 3x3 block left a 3-pixel grid wherever a filter did not line up with the blocks.)
+  let hp2 = vec2i(in.pos.xy);
+  let sj = vec2f(hf(hp2.x, hp2.y, 811u), hf(hp2.x, hp2.y, 812u)) - 0.5;
   let pp = (in.pos.xy + sj * select(0.85, 0.0, VW.cam.w == 13.0)) * f32(S);
   let d = viewRay(pp);
   let ro = VW.cam.xyz;
-  var jit = ign(in.pos.xy);
+  var jit = hf(hp2.x, hp2.y, 813u);
   if (VW.cam.w == 13.0) { jit = 0.5; }
   let n = i32(CU.q.x); let nl = i32(CU.q.y);
   var tmax = select(dist, 1e9, dist > 50000.0);

@@ -83,6 +83,24 @@ const RQ1 = mat3x3f(0.6667, 0.6667, -0.3333, -0.3333, 0.6667, 0.6667, 0.6667, -0
 const RQ2 = mat3x3f(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
 fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   var a = 1.0; var g = vec3f(0.0);
+  // mid-scale fracture at 30 m and 10 m: ridged facets. A height of 1 - |n| has a sharp crease where the noise
+  // crosses zero, so the slope flips across it: blocky, fractured faces with lit and shaded planes and dark joints
+  // where a cliff is tens to hundreds of pixels tall, instead of smooth plastic between the mesh's own folds. Each
+  // facet takes its own tone (weathered or fresh rock). 3D and rotated: no streaks down a face, no lattice.
+  let lF = 30.0 * sc; let wF = bl(lF, fp) * cr;
+  if (wF > 0.0) {
+    gCost += 4.0;
+    let f0 = vn3d(RQ2 * (p / lF) + vec3f(11.0, 3.0, 7.0));
+    g -= sign(f0.x) * (transpose(RQ2) * f0.yzw) * (0.32 * wF);
+    a += (0.14 * f0.x - 0.2 * (1.0 - sstep(0.0, 0.18, abs(f0.x)))) * wF;
+    let lG = 10.0 * sc; let wG = bl(lG, fp) * cr;
+    if (wG > 0.0) {
+      gCost += 4.0;
+      let g0 = vn3d(RQ1 * (p / lG) + f0.yzw * 0.15 + vec3f(3.0, 13.0, 5.0));
+      g -= sign(g0.x) * (transpose(RQ1) * g0.yzw) * (0.28 * wG);
+      a += (0.08 * g0.x - 0.16 * (1.0 - sstep(0.0, 0.15, abs(g0.x)))) * wG;
+    }
+  }
   let l0 = 3.1 * sc; let w0 = bl(l0, fp);
   if (w0 > 0.0) {
     gCost += 4.0;
@@ -648,7 +666,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     scree = mix(soil * 0.7, M1v.rgb * (1.0 + 0.9 * pb.w), sstep(0.02, 0.12, pb.x) * pw + (1.0 - pw) * 0.6);
     screeD = vec3f(pb.y, 0.0, pb.z) * 0.6 * pw;
   }
-  let rock = M1v.rgb * (0.75 + 0.3 * nM) * rd.x;
+  let rock = M1v.rgb * (0.75 + 0.3 * nM * sstep(0.5, 0.3, slope)) * rd.x; // (nM is baked top-down: it streaks a steep face)
 
   alb = grass;
   alb = mix(alb, soil, soilW * M0v.w * 0.6);
@@ -977,11 +995,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // canopy: rounded crowns (geometry) shaded from their own normals; green spills down the rim in strands
     // canopy: far, patches of olive, green and yellow-green; near, every crown (the 5.5 m domes of terrfn) has its
     // own green, a few are rust or in flower, with leaf clumps and dark gaps between the crowns
-    var canopy = mix(vec3f(0.06, 0.1, 0.03), vec3f(0.1, 0.19, 0.055), sstep(-0.5, 0.3, nM));
-    canopy = mix(canopy, vec3f(0.19, 0.24, 0.06), sstep(0.25, 0.75, nL + 0.35 * nM) * 0.7);
+    // (subtropical broadleaf and pine from a few hundred metres is a dark green, a broken one: the old far mix of
+    // up to 0.19-0.24 lime read as a smooth moss cushion on every pillar)
+    var canopy = mix(vec3f(0.04, 0.07, 0.025), vec3f(0.075, 0.13, 0.042), sstep(-0.5, 0.3, nM));
+    canopy = mix(canopy, vec3f(0.13, 0.17, 0.05), sstep(0.25, 0.75, nL + 0.35 * nM) * 0.35);
     let top = sstep(2.5, 0.5, below) * sstep(1.0, 3.0, topH);
     let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, vn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * vn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
     let spill = sstep(sl, sl * 0.55, below) * sstep(1.0, 3.0, topH);
+    // crown clusters at 14 m, where the single 5.5 m crowns are under a pixel: a bumpy canopy (a normal, so it shades
+    // in the low sun) with dark gaps between the clusters
+    var crownG = vec3f(0.0);
+    let wcc = bl(14.0, fp) * (1.0 - bl(5.5, fp));
+    if (wcc > 0.0 && max(top, spill * wall) > 0.01) {
+      let cn = vnoised(rotq(p.xz * (1.0 / 14.0)) + 2.7, 294u);
+      let cg2 = rotT(cn.yz) * (5.0 / 14.0) * wcc;
+      crownG = vec3f(cg2.x, 0.0, cg2.y);
+      canopy *= 1.0 + (0.3 * cn.x - 0.25 * sstep(-0.2, -0.6, cn.x)) * wcc;
+    }
     let cfp = bl(5.5, fp);
     if (cfp > 0.0 && max(top, spill * wall) > 0.01) {
       let cg = floor(p.xz * (1.0 / 5.5));
@@ -995,8 +1025,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
         }
       }
       let k = hf(bid.x, bid.y, 170u);
-      var cc = mix(vec3f(0.055, 0.095, 0.03), vec3f(0.1, 0.2, 0.055), hf(bid.x, bid.y, 171u));
-      cc = mix(cc, vec3f(0.13, 0.2, 0.06), sstep(0.7, 0.95, hf(bid.x, bid.y, 172u)) * 0.7); // fresh leaves, not lime
+      var cc = mix(vec3f(0.045, 0.08, 0.026), vec3f(0.08, 0.15, 0.045), hf(bid.x, bid.y, 171u));
+      cc = mix(cc, vec3f(0.11, 0.17, 0.05), sstep(0.7, 0.95, hf(bid.x, bid.y, 172u)) * 0.7); // fresh leaves, not lime
       if (k < 0.02) { cc = mix(cc, vec3f(0.2, 0.11, 0.05), 0.6); }       // rare rust crown
       else if (k < 0.032) { cc = mix(cc, vec3f(0.36, 0.3, 0.32), 0.45); } // rare pale flowering crown, half blended
       else if (k < 0.045) { cc = mix(cc, vec3f(0.3, 0.28, 0.1), 0.45); }
@@ -1012,6 +1042,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     sf = mix(sf, canopy * 0.8, sstep(0.55, 0.3, slope) * sstep(30.0, 8.0, below) * onPillar * fineGeo);
     alb = mix(alb, sf, wStone);
     dg += sd.yzw * wall * wStone;
+    dg += crownG * max(top, spill * wall) * wStone;
     rough = mix(rough, 0.95, wStone);
     let low = sstep(70.0, 30.0, h) * (1.0 - wall);
     wet = max(wet, low * 0.6 * wStone);
@@ -1202,8 +1233,18 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
     // beds: height warped by a slow wave along the wall, so the lines flow round the curves
     let bw = h + 2.5 * vn(p.xz * (1.0 / 30.0), 470u) + 0.6 * vn(p.xz * (1.0 / 14.0), 471u) * bl(14.0, fp);
-    let bf = sstep(0.55, 0.95, sin(bw * (6.2832 / 0.9))) * bl(0.9, fp * 2.0) - 0.15; // fine beds: thin pale lines
-    let bm = sin(bw * (6.2832 / 2.6) + 0.8 * wN) * bl(2.6, fp);
+    // cross-bedded, as Navajo sandstone is: the laminae of one set dip one way, those of the next another way, and
+    // each set is a few metres thick and wanders in 3D, its base truncating the lines under it. Level beds running
+    // the length of a slot are straight lines that all converge on the vanishing point: seen down the slot they drew
+    // the walls as rays of a zoom blur. (Each set's band is made on its own and the bands are blended: blending the
+    // dips would pack the lines into the boundary.)
+    let setN = vn3d(p * vec3f(1.0 / 8.0, 1.0 / 3.5, 1.0 / 8.0) + vec3f(2.0, 9.0, 4.0)).x;
+    let sB = sstep(-0.15, 0.15, setN);
+    let bwA = bw + dot(p.xz, vec2f(0.83, 0.56)) * 0.22 + 0.9 * wN;
+    let bwB = bw + dot(p.xz, vec2f(-0.6, 0.8)) * 0.3 - 0.7 * wN;
+    let trunc = sstep(0.0, 0.6, abs(2.0 * sB - 1.0)); // the lines thin out towards a set boundary
+    let bf = mix(sstep(0.55, 0.95, sin(bwA * (6.2832 / 0.9))), sstep(0.55, 0.95, sin(bwB * (6.2832 / 0.8))), sB) * trunc * bl(0.9, fp * 2.0) - 0.15; // fine beds: thin pale lines
+    let bm = mix(sin(bwA * (6.2832 / 2.6)), sin(bwB * (6.2832 / 2.2)), sB) * (0.4 + 0.6 * trunc) * bl(2.6, fp);
     // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
     let gold = vec3f(0.84, 0.6, 0.36);
     let rv = vec3f(0.46, 0.19, 0.25);
@@ -1219,14 +1260,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       grain = (vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6)).x * 0.7 +
         vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
     }
-    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN + 0.07 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
     ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
     let lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
-    let flute = sin(rimD * (6.2832 / 11.0) + 1.5 * vn(p.xz * (1.0 / 40.0), 482u));
+    let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * vn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
     let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * vn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD));
-    let grv = wallW * (0.12 * cos(bw * (6.2832 / 1.7) + 1.2 * wN) * bl(1.7, fp) + 0.04 * cos(bw * (6.2832 / 0.45)) * bl(0.45, fp * 2.5));
+    let grv = wallW * (0.12 * mix(cos(bwA * (6.2832 / 1.7)), cos(bwB * (6.2832 / 1.5)), sB) * bl(1.7, fp) + 0.04 * mix(cos(bwA * (6.2832 / 0.45)), cos(bwB * (6.2832 / 0.45)), sB) * bl(0.45, fp * 2.5));
     dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
     // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
     // lean from the scallops (+ lean tips the normal down, under an overhang)
@@ -1334,29 +1375,18 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     if (wcn > 0.0 && fd > 0.01) { let cn = vnoised(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
     var ac = mix(mead, forest, fd);
     // granite: grey with a faint warm cast and dark water streaks down the fall line
-    var gr = M1v.rgb * (0.8 + 0.2 * nM + 0.15 * gd.x) * mix(1.0, rd.x, 0.6);
+    var gr = M1v.rgb * (0.8 + 0.2 * nM * sstep(0.5, 0.3, slope) + 0.15 * gd.x) * mix(1.0, rd.x, 0.8);
     gr = mix(gr, gr * vec3f(1.12, 1.0, 0.88), sstep(0.0, 0.7, nL) * 0.25);
-    // blocky jointing: two crossing near-vertical fracture sets and a set of ledges, each the zero sheet of a
-    // stretched noise in a rotated 3D domain (granite has no bedding: no isolines)
-    let wj = bl(5.0, fp);
-    if (wj > 0.0 && slope > 0.15) {
-      let q1 = vec3f(0.8 * p.x - 0.6 * p.z, p.y, 0.6 * p.x + 0.8 * p.z);
-      let j1 = abs(vn3d(q1 * vec3f(1.0 / 7.0, 1.0 / 35.0, 1.0 / 35.0)).x);
-      let j2 = abs(vn3d(vec3f(q1.z, p.y, -q1.x) * vec3f(1.0 / 9.0, 1.0 / 35.0, 1.0 / 35.0) + vec3f(13.0, 0.0, 5.0)).x);
-      let j3 = abs(vn3d(p * vec3f(1.0 / 40.0, 1.0 / 6.0, 1.0 / 40.0) + vec3f(0.0, 7.0, 0.0)).x);
-      let crack = max(1.0 - sstep(0.0, 0.07, j1), 1.0 - sstep(0.0, 0.07, j2));
-      let ledge = 1.0 - sstep(0.0, 0.12, j3);
-      gr *= 1.0 - (0.22 * crack + 0.14 * ledge) * wj * sstep(0.15, 0.3, slope);
-    }
-    gr *= mix(1.0, 0.5, sstep(0.0, 0.35, conc)); // gullies and couloirs in shadow
+    // (blocky jointing comes from rockDetail's 10 m and 30 m fracture facets and their dark creases, which reach
+    // the far faces too: the three 3D noises of the old near-only joint sets are not drawn on top any more)
+    gr *= mix(1.0, 0.5, sstep(0.0, 0.35, conc) * sstep(0.6, 0.3, slope)); // gullies and couloirs in shadow (not on the steep faces, where the baked concavity smears down the wall into soft dark blotches)
     let rockA = max(rockW * (1.0 - fd), sstep(0.42, 0.54, slope + 0.06 * nM));
     ac = mix(ac, gr, rockA);
     // ribs and runnels down the faces at 10-40 m (a normal: reads where the mesh is too coarse for them)
     let wrb = bl(24.0, fp);
     if (wrb > 0.0 && rockA > 0.01) {
       let rn = vnoised(rotq(p.xz * (1.0 / 24.0)) + vec2f(0.0, p.y * (1.0 / 60.0)), 447u);
-      let rn2 = vnoised(p.xz * (1.0 / 10.0) + vec2f(p.y * (1.0 / 30.0), 0.0), 448u);
-      dg += (vec3f(rn.y, 0.0, rn.z) * 0.6 + vec3f(rn2.y, 0.0, rn2.z) * 0.25 * bl(10.0, fp)) * rockA * wrb * wAlp;
+      dg += vec3f(rn.y, 0.0, rn.z) * 0.6 * rockA * wrb * wAlp; // (the 10 m runnels are the fracture's 10 m octave now)
     }
     // scree fans and moraine at the foot of the walls
     let scr = sstep(0.08, 0.14, slope) * sstep(0.36, 0.28, slope) * sstep(250.0, 380.0, hz) * sstep(-0.1, 0.3, conc + 0.2 * nS);
@@ -1410,7 +1440,45 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       let face = max(ledge, coul) * sstep(5.5, 4.0, s24); // the sheerest walls (over ~78 deg) hold nothing
       snowF = sstep(0.3, 0.7, cover + 0.3 * sR + 0.15 * sV) * max(cap, face);
     }
-    ac = mix(ac, M2v.rgb * (0.86 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)), snowF);
+    // snow is a pack, not paint: it fills the joints and runnels of the rock under it and takes its own surface,
+    // wind-shaped: drifts tens of metres long across the wind with scoured, harder crests (a little greyer and glazed)
+    // and, close up, sastrugi ridges along the wind. These are what give a snowfield its shading: a flat white
+    // albedo on a smooth surface reads as paper.
+    var scour = 0.0; var snowAt = 1.0;
+    if (snowF > 0.01) {
+      // (on a steep face the pack is thin: the rock's relief shows through, and the snow is fluted: spindrift and
+      // sloughs cut grooves a few metres apart down the fall line)
+      let steepS = sstep(0.2, 0.45, slope);
+      dg *= 1.0 - 0.85 * snowF; // (the rock's sharp joints under it would crumple the snow like paper)
+      let wFl = bl(7.0, fp) * steepS;
+      var flv = 0.0;
+      if (wFl > 0.0) {
+        let fl = vn3d(p * vec3f(1.0 / 7.0, 1.0 / 50.0, 1.0 / 7.0) + vec3f(8.0, 1.0, 3.0));
+        // (ridged: sharp crests between the grooves)
+        dg -= sign(fl.x) * fl.yzw * vec3f(1.0 / 7.0, 1.0 / 50.0, 1.0 / 7.0) * (2.2 * snowF * wFl);
+        flv = fl.x * wFl;
+      }
+      // ragged, streaky edges on the faces: the pack thins out down the grooves first, and bare rock shows in some
+      // runnels inside it (no clean outline pasted on the rock)
+      snowF *= sstep(-0.35, 0.25, flv + 1.6 * (snowF - 0.5));
+      snowAt = 1.0 + 0.12 * flv + 0.05 * nS;
+      let wd = vec2f(0.83, 0.55); let wp = vec2f(-wd.y, wd.x);
+      let wDr = bl(26.0, fp);
+      if (wDr > 0.0) {
+        let dn = vnoised(vec2f(dot(p.xz, wp) * (1.0 / 70.0), dot(p.xz, wd) * (1.0 / 26.0)), 452u);
+        let gD = (wp * (dn.y / 70.0) + wd * (dn.z / 26.0)) * 4.0;
+        dg += vec3f(gD.x, 0.0, gD.y) * snowF * wDr;
+        scour = sstep(0.25, 0.75, dn.x + 0.3 * nS) * wDr;
+      }
+      let wSg = bl(2.2, fp);
+      if (wSg > 0.0) {
+        let sg = vnoised(vec2f(dot(p.xz, wp) * (1.0 / 2.2), dot(p.xz, wd) * (1.0 / 9.0)), 453u);
+        let gS = (wp * (sg.y / 2.2) + wd * (sg.z / 9.0)) * 0.16;
+        dg += vec3f(gS.x, 0.0, gS.y) * snowF * wSg * (0.4 + 0.6 * scour);
+      }
+    }
+    let snowC = M2v.rgb * snowAt * (0.86 + 0.08 * nS - 0.08 * sstep(0.7, 0.3, cover)) * mix(vec3f(1.0), vec3f(0.9, 0.94, 0.98), scour * 0.7);
+    ac = mix(ac, snowC, snowF);
     // glacier ice: grey-white with blue crevasse lines across the flow
     let gl = mB.w * wAlp;
     var ice = mix(vec3f(0.62, 0.72, 0.8), M2v.rgb * 0.9, sstep(0.0, 0.6, nM + 0.3 * nS));
@@ -1424,7 +1492,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let shoreA = sstep(4.0, 1.0, h + 1.5 * nS);
     ac = mix(ac, M3v.rgb * (0.8 + 0.3 * gd.x), shoreA);
     alb = mix(alb, ac, wAlp);
-    rough = mix(rough, mix(0.9, 0.45, max(snowF, gl)), wAlp);
+    rough = mix(rough, mix(0.9, 0.45 - 0.12 * scour * snowF, max(snowF, gl)), wAlp);
     iceSnow = max(iceSnow, max(snowF, gl) * wAlp * 0.6);
     wet = max(wet, shoreA * 0.5 * wAlp);
   }
@@ -1530,6 +1598,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let fr = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, V), 0.0), 5.0);
   let kd = 1.0 - fr * (1.0 - 0.6 * rough);
   var col = alb * kd * (sunC * max(ndl, 0.0) * sh + amb);
+  // snow: light walks through the grains before it leaves and loses red on the way (ice absorbs it), so the
+  // terminator on a drift or a ridge softens into a blue-white band instead of Lambert's hard edge. (Wrapped
+  // diffuse minus Lambert: zero where the sun is square on, none in a cast shadow.)
+  let snowK = clamp(iceSnow * 1.7, 0.0, 1.0);
+  if (snowK > 0.01) {
+    let wrapS = clamp((ndl + 0.35) * (1.0 / 1.35), 0.0, 1.0);
+    col += alb * sunC * sh * max(wrapS * wrapS - max(ndl, 0.0), 0.0) * vec3f(0.42, 0.7, 1.0) * (0.6 * snowK);
+  }
   // Slot Canyons: the sunlit upper walls fill the slot with warm bounced light (the glow of Antelope Canyon)
   // strongest on the wall that faces the sunlit one (its normal points away from the sun)
   if (gBounce.r > 0.0) {
