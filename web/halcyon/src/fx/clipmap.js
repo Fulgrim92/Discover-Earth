@@ -1,5 +1,11 @@
 // fx/clipmap.js: 9 levels of 512x512 height (r32float) + gradient (rgba16float) + 2 mask arrays, baked on the GPU when a level's snapped
 // centre moves (at most one level per frame in flight, all at once on start).
+// Spread (the live loop): a level's terrain evaluation (fsBake, most of its cost) runs in BANDS row bands on
+// consecutive frames into the scratch targets, which nothing else reads; the frame after the last band copies the
+// masks and runs the gradient and shade passes into the level and moves its origin, all in that frame's command
+// buffer before any draw, so a level is never seen half baked. The realm map is rebaked in RM_SLICES row slices
+// into a second texture and swapped in (with its origin) once complete. A bake of one level in one frame cost up to
+// ~1.5 ms and the realm map ~3 ms on the RX 6650 XT: as single frames those were hitches.
 import { G, shader, bgl, bindGroup, tex, buffer, pipeline, computePipeline, FO, tsBoth, tsEnd, TS_BAKE, TS_RMAP } from '../gpu.js';
 import CLIP from '../wgsl/clip.wgsl';
 import TERRFN from '../wgsl/terrfn.wgsl';
@@ -33,10 +39,15 @@ const MAT_FORMATS = ['rgba8unorm', 'rgba16float', 'rgba16float', 'rgba8unorm']; 
 const matDesc = [];
 // realm map (terrain-art; clip.wgsl realmWeightsMap): skin weights of every realm on 1024^2 texels of 64 m around a
 // centre snapped to 1 km, recomputed (one compute dispatch) when the camera is more than RM_MOVE from it
-const RM_N = 1024, RM_MOVE = 8000;
-let rmap, pRealm, rmBG, rmBuf, rmDesc;
+const RM_N = 1024, RM_MOVE = 8000, RM_SLICES = 8, RM_SAFE = 24000; // beyond RM_SAFE of its centre: rebake at once
+let rmap = [], pRealm, rmBG = [], rmBuf, rmDesc, clipBG = [];
 const rmU = new Float32Array(4);
-const rmAt = new Float64Array([1e30, 1e30]);
+const rmAt = new Float64Array([1e30, 1e30]); // centre of the map in use
+// spread realm-map job: [active, slice, back buffer, front buffer] and its centre
+const RMJ = new Int32Array(4), rmNext = new Float64Array(2);
+// spread level job: [active, level, next band]; its centre in jobAt
+const BANDS = 3, BAND_ROWS = Math.ceil((N + 2) / BANDS);
+const JOB = new Int32Array(3), jobAt = new Float64Array(2);
 
 export function init(ctx) {
   const d = G.device;
@@ -93,7 +104,8 @@ export function init(ctx) {
   cpSrcB = { texture: tmpB, origin: { x: 1, y: 1, z: 0 } };
   cpSize = { width: N, height: N, depthOrArrayLayers: 1 };
 
-  rmap = tex(RM_N, RM_N, 'rgba8unorm', U.STORAGE_BINDING | U.TEXTURE_BINDING, { layers: 3, label: 'realmMap' }); // 12 realm slots
+  // two realm maps (12 realm slots each): the one in use and the one being rebaked in slices (spread)
+  for (let k = 0; k < 2; k++) rmap[k] = tex(RM_N, RM_N, 'rgba8unorm', U.STORAGE_BINDING | U.TEXTURE_BINDING, { layers: 3, label: 'realmMap' + k });
   rmBuf = buffer(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'realmMapU');
   const rbl = d.createBindGroupLayout({ label: 'realm map', entries: [
     { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
@@ -101,29 +113,47 @@ export function init(ctx) {
   pRealm = d.createComputePipeline({ label: 'realm map', layout: d.createPipelineLayout({ bindGroupLayouts: [ctx.bgl0, rbl] }),
     compute: { module: shader(RMAP, 'realm map'), entryPoint: 'csRealm' } });
   rmDesc = { label: 'realm map', timestampWrites: tsBoth(TS_RMAP) };
-  rmBG = bindGroup(rbl, [rmBuf, rmap.createView({ dimension: '2d-array' })]);
+  for (let k = 0; k < 2; k++) rmBG[k] = bindGroup(rbl, [rmBuf, rmap[k].createView({ dimension: '2d-array' })]);
   clip.bgl = bgl('aaasaNSa', 'clip');
   const samp = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
-  clip.bg = bindGroup(clip.bgl, [
-    data.createView({ dimension: '2d-array' }), maskA.createView({ dimension: '2d-array' }), maskB.createView({ dimension: '2d-array' }), samp,
-    shade.createView({ dimension: '2d-array' }), hgt.createView({ dimension: '2d-array' }),
-    d.createSampler({ magFilter: 'nearest', minFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' }),
-    rmap.createView({ dimension: '2d-array' }),
-  ]);
+  const near = d.createSampler({ magFilter: 'nearest', minFilter: 'nearest', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
+  // one clip bind group per realm map; every pass binds clip.bg at encode time, so a swap is one assignment
+  for (let k = 0; k < 2; k++) {
+    clipBG[k] = bindGroup(clip.bgl, [
+      data.createView({ dimension: '2d-array' }), maskA.createView({ dimension: '2d-array' }), maskB.createView({ dimension: '2d-array' }), samp,
+      shade.createView({ dimension: '2d-array' }), hgt.createView({ dimension: '2d-array' }), near,
+      rmap[k].createView({ dimension: '2d-array' }),
+    ]);
+  }
+  RMJ[0] = 0; RMJ[2] = 1; RMJ[3] = 0;
+  clip.bg = clipBG[0];
 }
 
 // shadeOnly: rerun only the shade pass (sun shadow, sky visibility, macro noise) from the level's baked heights
 // (cheap, no terrain eval), when the sun has drifted. One function, so its pass encoders stay the platform's.
-function bakeLevel(ctx, enc, i, shadeOnly) {
+// band: -1 the whole level now (the harness, frame 0); >= 0 only rows [band * BAND_ROWS, (band + 1) * BAND_ROWS) of the
+// 514x514 terrain evaluation into the scratch targets (loading what the earlier bands wrote), nothing else; -2 the
+// rest of a level whose bands are all done (copies, gradient, shade, origin). The pass encoders are made here (the
+// alloc gate's platform site for clip bakes).
+function bakeLevel(ctx, enc, i, shadeOnly, band = -1) {
   const t = T0 * (1 << i);
   const cx = want[i * 2], cz = want[i * 2 + 1];
   if (!shadeOnly) {
-  bakeU[0] = cx - 256 * t; bakeU[1] = cz - 256 * t; bakeU[2] = t; bakeU[3] = i;
-  G.queue.writeBuffer(bakeBuf[i], 0, bakeU);
-  bakeDesc.timestampWrites = bakeTs();
-  let p = enc.beginRenderPass(bakeDesc);
-  p.setPipeline(pBake); p.setBindGroup(0, ctx.views[0].bg0); p.setBindGroup(1, bakeBG[i]);
-  p.draw(3); p.end();
+  let p;
+  if (band !== -2) {
+    if (band <= 0) {
+      bakeU[0] = cx - 256 * t; bakeU[1] = cz - 256 * t; bakeU[2] = t; bakeU[3] = i;
+      G.queue.writeBuffer(bakeBuf[i], 0, bakeU);
+    }
+    const ld = band > 0 ? 'load' : 'clear';
+    for (let k = 0; k < 3; k++) bakeDesc.colorAttachments[k].loadOp = ld;
+    bakeDesc.timestampWrites = bakeTs();
+    p = enc.beginRenderPass(bakeDesc);
+    p.setPipeline(pBake); p.setBindGroup(0, ctx.views[0].bg0); p.setBindGroup(1, bakeBG[i]);
+    if (band >= 0) { const y0 = band * BAND_ROWS; p.setScissorRect(0, y0, N + 2, Math.min(BAND_ROWS, N + 2 - y0)); }
+    p.draw(3); p.end();
+    if (band >= 0) return;
+  }
   enc.copyTextureToTexture(cpSrcA, cpDstA[i], cpSize);
   enc.copyTextureToTexture(cpSrcB, cpDstB[i], cpSize);
   gradDesc[i].timestampWrites = bakeTs();
@@ -153,13 +183,19 @@ function bakeLevel(ctx, enc, i, shadeOnly) {
 }
 
 // realm map recentre: one compute pass (its encoder is the platform's)
-function bakeRealm(ctx, enc, camX, camZ) {
-  rmAt[0] = Math.round(camX / 1024) * 1024; rmAt[1] = Math.round(camZ / 1024) * 1024;
-  rmU[0] = rmAt[0]; rmU[1] = rmAt[1];
+// slice < 0: the whole map; else rows [slice, slice + 1) * RM_N / RM_SLICES. Writes the back map (RMJ[2]); swap()
+// puts it in use. rmU.z: first row of the dispatch
+function bakeRealm(ctx, enc, slice) {
+  rmU[0] = rmNext[0]; rmU[1] = rmNext[1]; rmU[2] = slice < 0 ? 0 : (slice * RM_N) / RM_SLICES;
   G.queue.writeBuffer(rmBuf, 0, rmU);
   const c = enc.beginComputePass(rmDesc);
-  c.setPipeline(pRealm); c.setBindGroup(0, ctx.views[0].bg0); c.setBindGroup(1, rmBG);
-  c.dispatchWorkgroups(RM_N / 8, RM_N / 8); c.end();
+  c.setPipeline(pRealm); c.setBindGroup(0, ctx.views[0].bg0); c.setBindGroup(1, rmBG[RMJ[2]]);
+  c.dispatchWorkgroups(RM_N / 8, slice < 0 ? RM_N / 8 : RM_N / 8 / RM_SLICES); c.end();
+}
+function swapRealm(ctx) {
+  const b = RMJ[2]; RMJ[2] = RMJ[3]; RMJ[3] = b;
+  clip.bg = clipBG[b];
+  rmAt[0] = rmNext[0]; rmAt[1] = rmNext[1];
   ctx.frame[FO.mc + 11] = rmAt[0]; ctx.frame[FO.mc + 15] = rmAt[1]; // FR.mc[2].w, mc[3].w (clip.wgsl RM_ORIGIN)
 }
 
@@ -169,9 +205,32 @@ function bakeRealm(ctx, enc, camX, camZ) {
 // the end stamp again (the last write wins), so the span runs from the first bake pass to the last; no extra passes.
 export const ran = new Uint8Array(2);
 function bakeTs() { const first = !ran[0]; ran[0] = 1; return first ? tsBoth(TS_BAKE) : tsEnd(TS_BAKE); }
-export function update(ctx, enc, camX, camZ, all) {
+// spread: the live loop (one band of a level, one slice of the realm map per frame); harness callers leave it off
+// and get the old behaviour (a whole level, the whole map, in this command buffer)
+export function update(ctx, enc, camX, camZ, all, spread) {
   ran[0] = 0; ran[1] = 0;
-  if (Math.abs(camX - rmAt[0]) > RM_MOVE || Math.abs(camZ - rmAt[1]) > RM_MOVE) { bakeRealm(ctx, enc, camX, camZ); ran[1] = 1; }
+  const dx = Math.abs(camX - rmAt[0]), dz = Math.abs(camZ - rmAt[1]);
+  if (RMJ[0]) {
+    // a slice of the map in progress; the camera left the safe zone of the map in use: finish it now
+    ran[1] = 1;
+    if (!spread || all || dx > RM_SAFE || dz > RM_SAFE) { bakeRealm(ctx, enc, -1); RMJ[0] = 0; swapRealm(ctx); }
+    else { bakeRealm(ctx, enc, RMJ[1]); if (++RMJ[1] >= RM_SLICES) { RMJ[0] = 0; swapRealm(ctx); } }
+  } else if (dx > RM_MOVE || dz > RM_MOVE) {
+    rmNext[0] = Math.round(camX / 1024) * 1024; rmNext[1] = Math.round(camZ / 1024) * 1024;
+    ran[1] = 1;
+    if (!spread || all || dx > RM_SAFE || dz > RM_SAFE) { bakeRealm(ctx, enc, -1); swapRealm(ctx); }
+    else { RMJ[0] = 1; RMJ[1] = 1; bakeRealm(ctx, enc, 0); }
+  }
+  // a level in progress: its next band, or (after the last) the rest of it; its centre stays the one it started with
+  if (JOB[0] && !all && spread) {
+    const i = JOB[1];
+    want[i * 2] = jobAt[0]; want[i * 2 + 1] = jobAt[1];
+    if (JOB[2] < BANDS) { bakeLevel(ctx, enc, i, false, JOB[2]); JOB[2]++; return 0; }
+    JOB[0] = 0;
+    bakeLevel(ctx, enc, i, false, -2);
+    return 1;
+  }
+  JOB[0] = 0;
   let best = -1, bestDrift = 0;
   for (let i = 0; i < LEVELS; i++) {
     const t = T0 * (1 << i), s = SNAP * t;
@@ -187,6 +246,11 @@ export function update(ctx, enc, camX, camZ, all) {
       if (Math.max(Math.abs(want[i * 2] - have[i * 2]), Math.abs(want[i * 2 + 1] - have[i * 2 + 1])) / t > 0.5) { bakeLevel(ctx, enc, i); n++; }
     }
     return n;
+  }
+  if (best >= 0 && spread) {
+    JOB[0] = 1; JOB[1] = best; JOB[2] = 1; jobAt[0] = want[best * 2]; jobAt[1] = want[best * 2 + 1];
+    bakeLevel(ctx, enc, best, false, 0);
+    return 0;
   }
   if (best >= 0) { bakeLevel(ctx, enc, best); return 1; }
   const sd = ctx.frame[FO.sky + 2];

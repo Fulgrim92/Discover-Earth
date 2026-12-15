@@ -4,11 +4,16 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 @group(2) @binding(0) var outWx: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(1) var outWy: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(2) var<uniform> CW: CloudU;
+@group(2) @binding(3) var<uniform> WR: WxR; // the cells to evaluate this dispatch (common.wgsl WxR, fx/clouds.js)
 
-@compute @workgroup_size(8, 8) fn csWeather(@builtin(global_invocation_id) id: vec3u) {
-  let N = u32(CW.win.w);
-  if (id.x >= N || id.y >= N) { return; }
-  let xz = CW.win.xy + (vec2f(id.xy) + 0.5) * CW.win.z;
+@compute @workgroup_size(8, 8) fn csWeather(@builtin(global_invocation_id) g: vec3u) {
+  if (f32(g.x) >= WR.a.z || f32(g.y) >= WR.a.w) { return; }
+  let N = i32(CW.win.w);
+  // world cell -> its window texel (the same position the untiled window used) and its texel in the torus
+  let c = vec2i(WR.a.xy) + vec2i(i32(g.x), i32(g.y) * i32(WR.b.x));
+  let q = c - vec2i(WR.b.yz);
+  let id = vec2u(wxTorus(c, N));
+  let xz = CW.win.xy + (vec2f(q) + 0.5) * CW.win.z;
   let rw = realmWeights(xz);
   let c0 = bf(rw, C0); let c1 = bf(rw, C1); let c2 = bf(rw, C2); let c3 = bf(rw, C3);
   let f = cloudFieldC(xz, c3);

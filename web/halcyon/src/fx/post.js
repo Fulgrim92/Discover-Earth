@@ -27,13 +27,18 @@ export function setFinalFormat(fmt) {
   pFinal = pipeline({ label: 'final ' + fmt, module: mod, fs: 'fsFinal', layouts: lay, targets: [{ format: fmt }] });
 }
 
+const owned = [];
 export function bind(ctx, tg) {
   const U = GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING;
   let w = tg.w, h = tg.h;
+  // the previous size's chain goes (a dynres step or resize rebinds; they used to stay allocated until GC)
+  for (const t of owned) t.destroy();
+  owned.length = 0;
+  const T = (w, h, label) => { const x = tex(w, h, 'rgba16float', U, { label }); owned.push(x); return x.createView(); };
   for (let i = 0; i < NB; i++) {
     w = Math.max(1, w >> 1); h = Math.max(1, h >> 1);
-    down[i] = tex(w, h, 'rgba16float', U, { label: 'bd' + i }).createView();
-    up[i] = i < NB - 1 ? tex(w, h, 'rgba16float', U, { label: 'bu' + i }).createView() : down[i];
+    down[i] = T(w, h, 'bd' + i);
+    up[i] = i < NB - 1 ? T(w, h, 'bu' + i) : down[i];
   }
   for (let i = 0; i < NB; i++) {
     const src = i === 0 ? tg.compV : down[i - 1];

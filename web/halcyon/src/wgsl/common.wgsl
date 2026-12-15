@@ -340,6 +340,16 @@ struct CloudU {
                 // z, w: csColumn row phase and stride
 }
 
+// The weather window (wx, wy, column occupancy) is stored toroidally: the texel of world cell c is c mod N, so the
+// window moves without its content moving, and fx/clouds.js only re-evaluates a quarter of the rows a frame (the
+// field drifts ~0.3 m in 4 frames, texels are 128 m) plus the strips the window has just moved onto.
+// WxR: one rectangle of world cells to evaluate: a = (x0, z0, w, h) in window texels from the world origin,
+// b = (z step, window origin x, z in texels, 0)
+struct WxR { a: vec4f, b: vec4f }
+fn wxTorus(c: vec2i, n: i32) -> vec2i { return ((c % vec2i(n)) + vec2i(n)) % vec2i(n); }
+// window texel q (0..N-1 from the window origin) -> its texel in the toroidal textures
+fn wxTex(q: vec2i, win: vec4f) -> vec2i { return wxTorus(q + vec2i(round(win.xy / win.z)), i32(win.w)); }
+
 // Sun transmittance through the clouds at world point p: one fetch of the baked cloud-shadow map (fx/atmo.js) at
 // the point where the sun ray crosses the main layer, and for points under a cloud sea one more at p (its top) and
 // one where the ray leaves the sea. The projection height of the main layer is the camera realm's (cheap and
@@ -357,14 +367,13 @@ fn cloudShadowF(p: vec3f, L: vec3f, c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f) 
     let xz = p.xz + L.xz * ((mid - p.y) / ly);
     let uv = csmUV(xz);
     if (csmIn(uv)) {
-      var occ = textureSampleLevel(csmT, atmoS, uv, 0.0).x;
+      var occ = csmS(uv).x;
       // by moonlight (the sun down) cloud shadows are soft and partial: the moon is a broad, weak light and the sky
       // and aurora fill in (black blotches on night snow otherwise); four taps 2.5 texels out, strength 60 %
       let sunUp = sstep(-0.035, 0.06, sunDirFrom(FR.row[S0], FR.sun.w).y);
       if (sunUp < 0.999) {
         let e = 2.5 / f32(textureDimensions(csmT).x);
-        let soft = 0.25 * (textureSampleLevel(csmT, atmoS, uv + vec2f(e, e), 0.0).x + textureSampleLevel(csmT, atmoS, uv + vec2f(-e, e), 0.0).x
-          + textureSampleLevel(csmT, atmoS, uv + vec2f(e, -e), 0.0).x + textureSampleLevel(csmT, atmoS, uv + vec2f(-e, -e), 0.0).x);
+        let soft = 0.25 * (csmS(uv + vec2f(e, e)).x + csmS(uv + vec2f(-e, e)).x + csmS(uv + vec2f(e, -e)).x + csmS(uv + vec2f(-e, -e)).x);
         occ = mix(mix(occ, soft, 0.7) * 0.6, occ, sunUp);
       }
       tr = 1.0 - occ;
@@ -375,12 +384,12 @@ fn cloudShadowF(p: vec3f, L: vec3f, c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f) 
   }
   let u0 = csmUV(p.xz);
   if (csmIn(u0)) {
-    let top = textureSampleLevel(csmT, atmoS, u0, 0.0).w;
+    let top = csmS(u0).w;
     if (p.y < top) {
       // through the cloud sea: the path above p (the seas are some 40 m thick) to where the sun ray leaves it
       let th = (top - max(p.y, top - 40.0)) / ly;
       let us = csmUV(p.xz + L.xz * ((top - p.y) / ly));
-      let od = th * textureSampleLevel(csmT, atmoS, us, 0.0).y;
+      let od = th * csmS(us).y;
       tr *= max(exp(-od), 0.06);
     }
   }
@@ -397,6 +406,14 @@ fn cloudShadowF(p: vec3f, L: vec3f, c0: vec4f, c1: vec4f, c2: vec4f, c3: vec4f) 
 // metre, z Drift zone weight (the veil), w cloud-sea top (m, -1000 none)
 @group(0) @binding(5) var csmT: texture_2d<f32>;
 fn csmUV(xz: vec2f) -> vec2f { return (xz - FR.flags.yz) / (FR.flags.w * f32(textureDimensions(csmT).x)); }
+// the map is toroidal like the weather window (fx/atmo.js updates a quarter of its rows a frame plus the strips the
+// window moved onto): sample window uv at the origin's texel in the torus (atmoS repeats); clamped half a texel
+// inside the window, the edge texel beyond it, as the clamp-to-edge lookup was
+fn csmS(uv: vec2f) -> vec4f {
+  let n = f32(textureDimensions(csmT).x);
+  let o = vec2f(wxTorus(vec2i(round(FR.flags.yz / FR.flags.w)), i32(n))) / n;
+  return textureSampleLevel(csmT, atmoS, clamp(uv, vec2f(0.5 / n), vec2f(1.0 - 0.5 / n)) + o, 0.0);
+}
 fn csmIn(uv: vec2f) -> bool { return FR.flags.w > 0.0 && all(uv > vec2f(0.002)) && all(uv < vec2f(0.998)); }
 
 // The key light is the sun or the moon, whichever is brighter where the realms blend: each body blends its own

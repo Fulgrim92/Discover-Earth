@@ -587,7 +587,7 @@ function renderFrame(bakeAll) {
   TSLOT[0] = slot;
   setTimerBase(slot, 0);
   const enc = G.device.createCommandEncoder();
-  clipmap.update(ctx, enc, cam[0], cam[2], bakeAll);
+  clipmap.update(ctx, enc, cam[0], cam[2], bakeAll, !P.shot); // live loop: bakes spread over frames (fx/clipmap.js)
   if (clipmap.ran[0]) perf.markRan(slot, TS_BAKE);
   if (clipmap.ran[1]) perf.markRan(slot, TS_RMAP);
   terrain.setup(ctx, cam[0], cam[2]);
@@ -868,6 +868,9 @@ function benchFrame() {
     H.benchState = 'running';
   }
   perf.record(frameNo - 1, frameMs, performance.now() - A.cpu0);
+  const T = perf.TAG_IN;
+  T[0] = frameNo - 1; T[1] = R.player.S[1]; T[2] = W_NEAR[2]; T[3] = cam[0]; T[4] = cam[1]; T[5] = cam[2]; T[6] = internalScale();
+  perf.recordTag();
   if (frameNo >= B.end) { running = false; finishBench().catch((e) => { H.error = "bench: " + (e && e.stack || e); H.benchState = "error"; }); }
 }
 async function finishBench() {
@@ -882,6 +885,7 @@ async function finishBench() {
     quality: ['low', 'normal', 'high'][P.quality], stereo: nViews === 2, adapter: adapterInfo(), stride: P.stride,
     inflight: MAX_INFLIGHT, present: !OFFSCREEN, bakes: bakeReport(), cloudSteps: clouds.stepReport(),
     route: 'Home Fjords rings, boost transit, Stone Forest rings, Lumen Deep rings, FPV (fixed dt 1/' + P.fps + ')',
+    segNames: R.player.segNames, realmNames: REALM_NAMES,
   });
   H.bench = r;
   console.log('HALCYON_BENCH ' + JSON.stringify(r));

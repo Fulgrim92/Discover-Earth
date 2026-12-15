@@ -143,11 +143,17 @@ fn skyDir(uv: vec2f) -> vec3f {
 // zone weight (the veil), top-down,
 // on CSM texels around the camera (window in FR.flags.yzw). cloudShadowF (common.wgsl) projects a point along the
 // sun to each layer's height and reads this instead of evaluating the coverage field per pixel.
+// Toroidal (common.wgsl csmS): the texel of world cell c is c mod N; each dispatch evaluates the rectangle of cells
+// in SR (common.wgsl WxR: a quarter of the rows a frame, plus the strips the window moved onto; fx/atmo.js)
 @group(1) @binding(5) var csmOut: texture_storage_2d<rgba16float, write>;
-@compute @workgroup_size(8, 8) fn csCloudShadow(@builtin(global_invocation_id) id: vec3u) {
-  let N = textureDimensions(csmOut);
-  if (id.x >= N.x || id.y >= N.y) { return; }
-  let xz = FR.flags.yz + (vec2f(id.xy) + 0.5) * FR.flags.w;
+@group(1) @binding(6) var<uniform> SR: WxR;
+@compute @workgroup_size(8, 8) fn csCloudShadow(@builtin(global_invocation_id) g: vec3u) {
+  if (f32(g.x) >= SR.a.z || f32(g.y) >= SR.a.w) { return; }
+  let N = i32(textureDimensions(csmOut).x);
+  let c = vec2i(SR.a.xy) + vec2i(i32(g.x), i32(g.y) * i32(SR.b.x));
+  let q = c - vec2i(SR.b.yz); // the cell's texel in the window (the position the untiled map used)
+  let id = vec2u(wxTorus(c, N));
+  let xz = FR.flags.yz + (vec2f(q) + 0.5) * FR.flags.w;
   let rw = realmWeights(xz);
   let c0 = bf(rw, C0);
   var occ = 0.0;
@@ -160,5 +166,5 @@ fn skyDir(uv: vec2f) -> vec3f {
   var sea = 0.0; var seaTop = -1000.0;
   if (c1w > 0.001) { let c2 = bf(rw, C2); sea = c1w * seaCov(xz) * (c2.z / c1w) * 0.03; seaTop = c2.y / c1w; }
   // z: how much this is the middle of a Drift (1 - sum w^2): the veil skips everything where it is 0
-  textureStore(csmOut, id.xy, vec4f(occ, sea, clamp(2.0 * (1.0 - dot(rw.w, rw.w)), 0.0, 1.0), seaTop));
+  textureStore(csmOut, id, vec4f(occ, sea, clamp(2.0 * (1.0 - dot(rw.w, rw.w)), 0.0, 1.0), seaTop));
 }

@@ -36,14 +36,19 @@ fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (x - a) / (
 
 // weather: wx = (coverage, base, top, density), wy = (type, erosion, sea amount, sea top)
 fn wuv(xz: vec2f) -> vec2f { return (xz - CU.win.xy) / (CU.win.z * CU.win.w); }
+// the textures are toroidal (common.wgsl wxTex): shift the window uv by the origin's texel in the torus and wrap
+fn wtuv(uv: vec2f) -> vec2f { return uv + vec2f(wxTex(vec2i(0), CU.win)) / CU.win.w; }
+// (clamped half a texel inside the window: beyond it the edge texel, as the clamp-to-edge sampler gave before the
+// window was toroidal, not the far side wrapped round)
+fn wclamp(uv: vec2f) -> vec2f { return clamp(uv, vec2f(0.5 / CU.win.w), vec2f(1.0 - 0.5 / CU.win.w)); }
 fn wxAt(xz: vec2f) -> vec4f {
   let uv = wuv(xz);
-  var w = textureSampleLevel(wxT, clS, uv, 0.0);
+  var w = textureSampleLevel(wxT, repS, wtuv(wclamp(uv)), 0.0);
   let e = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
   w.x *= sstep(0.5, 0.44, e);
   return w;
 }
-fn wyAt(xz: vec2f) -> vec4f { return textureSampleLevel(wyT, clS, wuv(xz), 0.0); }
+fn wyAt(xz: vec2f) -> vec4f { return textureSampleLevel(wyT, repS, wtuv(wclamp(wuv(xz))), 0.0); }
 
 fn windOfs() -> vec2f { return CLOUD_WIND * FR.time.x; }
 
@@ -264,7 +269,7 @@ fn shade(p: vec3f, d: vec3f, hf: f32, od: f32, dens: f32, sea: bool) -> vec3f {
   // so the base stays dark grey with the sun behind the viewer
   let cq = csmUV(p.xz);
   var sq = select(0.0, gSp, !sea);
-  if (!sea && csmIn(cq)) { sq = max(sq, sstep(0.885, 0.95, textureSampleLevel(csmT, atmoS, cq, 0.0).x)); }
+  if (!sea && csmIn(cq)) { sq = max(sq, sstep(0.885, 0.95, csmS(cq).x)); }
   amb *= mix(1.0, mix(0.16, 0.85, sat(hf * 1.5)), sq);
   s *= mix(1.0, mix(0.3, 1.0, sat(hf * 2.2)), select(0.0, gSp, !sea));
   // aurora light on night clouds
@@ -336,23 +341,25 @@ fn skipCols(ro: vec3f, d: vec3f, t: f32, t1: f32, sea: bool) -> f32 {
 // density at 8 heights through the local layer, without the detail erosion (it only removes density) and with the
 // coverage relaxed (x1.6 + 0.1), so it errs on the side of cloud; the empty-space maps are built from it ----
 @group(3) @binding(0) var colOut: texture_storage_2d<r32float, write>;
-@compute @workgroup_size(8, 8) fn csColumn(@builtin(global_invocation_id) id: vec3u) {
-  let N = u32(CU.win.w);
-  if (id.x >= N || id.y >= N) { return; }
-  // a ring of rows per frame (CU.dbg.w = 4: rows with y % 4 == CU.dbg.z), all rows when the window moved
-  if (CU.dbg.w > 1.5 && f32(id.y % 4u) != CU.dbg.z) { return; }
-  let w = textureLoad(wxT, id.xy, 0);
+@group(3) @binding(1) var<uniform> CR: WxR; // the cells to evaluate (the weather pass's rectangle, fx/clouds.js)
+@compute @workgroup_size(8, 8) fn csColumn(@builtin(global_invocation_id) g: vec3u) {
+  // the cells the weather pass just evaluated (a quarter of the rows, plus the strips the window moved onto)
+  if (f32(g.x) >= CR.a.z || f32(g.y) >= CR.a.w) { return; }
+  let c = vec2i(CR.a.xy) + vec2i(i32(g.x), i32(g.y) * i32(CR.b.x));
+  let q = c - vec2i(CR.b.yz);
+  let id = vec2u(wxTorus(c, i32(CU.win.w)));
+  let w = textureLoad(wxT, id, 0);
   var m = 0.0;
   if (w.x > 0.004) {
-    let y = textureLoad(wyT, id.xy, 0);
-    let xz = CU.win.xy + (vec2f(id.xy) + 0.5) * CU.win.z;
+    let y = textureLoad(wyT, id, 0);
+    let xz = CU.win.xy + (vec2f(q) + 0.5) * CU.win.z;
     let wr = vec4f(min(w.x * 1.6 + 0.1, 1.0), w.y, w.z, max(w.w, 1e-3));
     for (var k = 0; k < 8; k++) {
       let h = mix(w.y, w.z, (f32(k) + 0.5) / 8.0);
       m = max(m, densMain(vec3f(xz.x, h, xz.y), wr, y, 2.0, 0.0));
     }
   }
-  textureStore(colOut, id.xy, vec4f(m, 0.0, 0.0, 0.0));
+  textureStore(colOut, id, vec4f(m, 0.0, 0.0, 0.0));
 }
 
 // Adaptive march: coarse steps through empty air (cheap coverage test), fine steps once inside cloud, back to
@@ -594,7 +601,7 @@ fn realmTone(id: i32) -> vec3f {
 // the baked Drift zone weight (fx/atmo.js cloud-shadow map .z), or the realm blend itself beyond the map
 fn veilZone(xz: vec2f) -> f32 {
   let uv = csmUV(xz);
-  if (csmIn(uv)) { return textureSampleLevel(csmT, atmoS, uv, 0.0).z; }
+  if (csmIn(uv)) { return csmS(uv).z; }
   let rw = realmWeights(xz);
   return sat(2.0 * (1.0 - dot(rw.w, rw.w)));
 }

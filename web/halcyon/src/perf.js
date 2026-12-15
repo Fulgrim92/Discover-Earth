@@ -27,6 +27,10 @@ export const stats = { gpuFrames: 0, lastGpuFrame: -1, readbacks: 0, dropped: 0,
 export const REC_W = 4 + TS_N;
 let rec = null, recN = 0, recMax = 0;
 const recFrameIdx = new Int32Array(1); // frame index of record 0
+// per-frame tags for the per-segment report: [script key, camera realm] and the camera position + internal scale
+// (bench only; written through TAG_IN so no double crosses a call)
+let recTag = null, recPos = null;
+export const TAG_IN = new Float64Array(7); // frame, script key, realm, x, y, z, scale
 
 export function initTimer() {
   if (!G.timestamp) return;
@@ -124,6 +128,14 @@ function onMapped(h) {
 // ------------------------------------------------------------------------------------------------ bench record
 export function recordStart(frameNo, maxFrames) {
   rec = new Float64Array(maxFrames * REC_W).fill(NaN); recMax = maxFrames; recN = 0; recFrameIdx[0] = frameNo;
+  recTag = new Int16Array(maxFrames * 2).fill(-1); recPos = new Float32Array(maxFrames * 4);
+}
+export function recordTag() {
+  if (!rec) return;
+  const r = TAG_IN[0] - recFrameIdx[0];
+  if (r < 0 || r >= recMax) return;
+  recTag[r * 2] = TAG_IN[1]; recTag[r * 2 + 1] = TAG_IN[2];
+  for (let i = 0; i < 4; i++) recPos[r * 4 + i] = TAG_IN[3 + i];
 }
 export function record(frameNo, frameMs, cpuMs) {
   if (!rec) return;
@@ -133,9 +145,9 @@ export function record(frameNo, frameMs, cpuMs) {
   if (!G.timestamp) rec[r * REC_W + 2] = NaN;
   if (r + 1 > recN) recN = r + 1;
 }
-function summarise(col) {
+function summarise(col, keep) {
   const a = [];
-  for (let r = 0; r < recN; r++) { const v = rec[r * REC_W + col]; if (v === v) a.push(v); }
+  for (let r = 0; r < recN; r++) { if (keep && !keep(r)) continue; const v = rec[r * REC_W + col]; if (v === v) a.push(v); }
   if (!a.length) return null;
   a.sort((x, y) => x - y);
   const pick = (p) => a[Math.min(a.length - 1, Math.floor(p * (a.length - 1) + 0.5))];
@@ -150,6 +162,38 @@ export function benchReport(meta) {
   const errors = timerErrors();
   for (const e of errors) console.error('HALCYON_BENCH timer: ' + e);
   const frame = G.timestamp ? summarise(2) : null;
+  // per route segment (script keys named by meta.segNames) and per camera realm: GPU frame and pass times, so a
+  // p99 can be traced to where it happens; worst: the slowest GPU frames with where they were
+  const segs = {}, realms = {};
+  const names = meta.segNames || [], realmNames = meta.realmNames || [];
+  delete meta.segNames; delete meta.realmNames;
+  const group = (out, label, keep) => {
+    const g = { frames: 0, gpuFrameMs: G.timestamp ? summarise(2, keep) : null, frameMs: summarise(0, keep), passes: {} };
+    for (let r = 0; r < recN; r++) if (keep(r)) g.frames++;
+    if (G.timestamp) for (let i = 0; i < TS_N; i++) { const s = summarise(4 + i, keep); if (s && s.max > 0) g.passes[TS_PASSES[i]] = s; }
+    out[label] = g;
+  };
+  if (recTag) {
+    const segOf = (r) => (r === 0 ? 'first frame (bakes everything)' : names[recTag[r * 2]] || 'key ' + recTag[r * 2]);
+    const seen = [];
+    for (let r = 0; r < recN; r++) { const k = segOf(r); if (!seen.includes(k)) seen.push(k); }
+    for (const k of seen) group(segs, k, (r) => segOf(r) === k);
+    const rs = [];
+    for (let r = 1; r < recN; r++) if (!rs.includes(recTag[r * 2 + 1])) rs.push(recTag[r * 2 + 1]);
+    for (const id of rs) group(realms, realmNames[id] || 'realm ' + id, (r) => r > 0 && recTag[r * 2 + 1] === id);
+  }
+  const worst = [];
+  if (G.timestamp && recTag) {
+    const idx = [];
+    for (let r = 0; r < recN; r++) if (rec[r * REC_W + 2] === rec[r * REC_W + 2]) idx.push(r);
+    idx.sort((a, b) => rec[b * REC_W + 2] - rec[a * REC_W + 2]);
+    for (const r of idx.slice(0, 12)) {
+      const p = {};
+      for (let i = 0; i < TS_N; i++) { const v = rec[r * REC_W + 4 + i]; if (v > 0.005) p[TS_PASSES[i]] = Math.round(v * 1000) / 1000; }
+      worst.push({ frame: r, gpuFrameMs: Math.round(rec[r * REC_W + 2] * 1000) / 1000, segment: r === 0 ? 'first frame' : names[recTag[r * 2]] || recTag[r * 2],
+        realm: realmNames[recTag[r * 2 + 1]], pos: Array.from(recPos.subarray(r * 4, r * 4 + 3), (v) => Math.round(v)), scale: recPos[r * 4 + 3], passes: p });
+    }
+  }
   return Object.assign({
     frames: recN,
     frameMs: summarise(0), cpuMs: summarise(1),
@@ -161,7 +205,10 @@ export function benchReport(meta) {
     timerOk: errors.length === 0, timerErrors: errors,
     timerReadbacks: stats.readbacks, timerDropped: stats.dropped, timerInvalidFrames: stats.invalid, timerFrames: stats.gpuFrames,
     timerLastBad: stats.invalid ? { pass: stats.lastBad[0] < TS_N ? TS_PASSES[stats.lastBad[0]] : 'frame', begin: stats.lastBad[1], end: stats.lastBad[2] } : null,
-    dynres: { enabled: dyn.enabled, target: dyn.target, finalScale: dyn.scale, changes: dyn.changes, minScale: dyn.minSeen, meanScale: dyn.meanScale() },
+    dynres: { enabled: dyn.enabled, target: dyn.target, finalScale: dyn.scale, changes: dyn.changes, minScale: dyn.minSeen, meanScale: dyn.meanScale(), unpaidStepsUndone: dyn.unpaid },
+    // everything after frame 0 (which bakes every clip level and the realm map at once: a load, not a hitch)
+    afterFirst: { gpuFrameMs: G.timestamp ? summarise(2, (r) => r > 0) : null, frameMs: summarise(0, (r) => r > 0) },
+    segments: segs, realms, worst,
   }, meta);
 }
 

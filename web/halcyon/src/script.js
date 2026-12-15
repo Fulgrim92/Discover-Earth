@@ -83,15 +83,16 @@ export const SCRIPTS = {
   ],
   // the benchmark route (?bench=1): three realms, low flying, a boost transit and teleports
   bench: [
-    { d: 1.0, s: [0, 0, 0, 0], fm: GPS, cam: CHASE, sport: 1 },
+    // (seg: the name of the route segment in the bench report's per-segment timings; carried to the next keys)
+    { d: 1.0, s: [0, 0, 0, 0], fm: GPS, cam: CHASE, sport: 1, seg: 'home take-off' },
     { d: 2, s: [0, 0.8, 0, 0] },
-    { d: 18, s: [0, 0, 0, 0], auto: 1 },
-    { d: 16, s: [0, 0, 0, 0], auto: 2, boost: 1 },
-    { d: 1, s: [0, 0, 0, 0], auto: 0, boost: 0, jump: 3 },
+    { d: 18, s: [0, 0, 0, 0], auto: 1, seg: 'home rings' },
+    { d: 16, s: [0, 0, 0, 0], auto: 2, boost: 1, seg: 'boost transit' },
+    { d: 1, s: [0, 0, 0, 0], auto: 0, boost: 0, jump: 3, seg: 'stone forest rings' },
     { d: 14, s: [0, 0, 0, 0], auto: 1 },
-    { d: 1, s: [0, 0, 0, 0], auto: 0, jump: 5 },
+    { d: 1, s: [0, 0, 0, 0], auto: 0, jump: 5, seg: 'lumen deep rings' },
     { d: 14, s: [0, 0, 0, 0], auto: 1 },
-    { d: 5, s: [0, 0, 0, 0.8], auto: 0, cam: FPV },
+    { d: 5, s: [0, 0, 0, 0.8], auto: 0, cam: FPV, seg: 'lumen fpv' },
   ],
 };
 // the Drift (living world): from Home south into Aurora Ice at transit speed, chase camera, to check that nothing
@@ -170,8 +171,10 @@ export function createPlayer(sim, name) {
   const R = sim._dbg.R, XR = sim._dbg.IN.xr, XRF = sim._dbg.IN.xrFlag, KEYS = sim._dbg.IN.keys;
   const S = new Float64Array(8); // time, current key, stick state x4, dt of this update
   const tgt = new Float64Array(4);
+  const segNames = [];
+  for (let i = 0; i < n; i++) segNames.push(segs[i].seg || (i > 0 ? segNames[i - 1] : 'key 0'));
   const P = {
-    name, duration: t, keys: n, done: 0, S,
+    name, duration: t, keys: n, done: 0, S, segNames,
     time() { return S[0]; },
     // call before sim.step(dt) with the same dt (no argument: dt from the frame clock)
     update(dt) {

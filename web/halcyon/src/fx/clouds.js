@@ -21,13 +21,17 @@ const BASE_N = 128, BASE_MIPS = 4, DET_N = 64;
 export const clouds = { view: null, reflView: null, distView: null, w: 1, h: 1 };
 
 const U = GPUTextureUsage;
-let pMarch, blMarch, bgMarch = null, pWeather, bgWeather, cuBuf, wxV, wyV, baseV, detV, marchDesc, wxDesc;
+let pMarch, blMarch, bgMarch = null, pWeather, cuBuf, wxV, wyV, baseV, detV, marchDesc, wxDesc;
 let WN = 512, WTEX = 128;
 // empty-space maps (cloudskip.wgsl): fine 1/8 of the window (1 km texels at normal quality), coarse 1/4 of that
 let pSkipF, pSkipC, bgSkipF, bgSkipC, skFV, skCV, SKF = 64;
 // column occupancy (clouds.wgsl csColumn), one texel per window texel
-let pCol, bgCol, colV, pOcc, bgOcc, occV;
-const COLW = new Float32Array([NaN, NaN, 0]); // last window origin, row phase
+let pCol, colV, pOcc, bgOcc, occV;
+// weather window update (toroidal textures, common.wgsl WxR): the window origin in texels last frame, the row phase,
+// whether the textures hold a window yet; up to 3 rectangles of cells a frame (a quarter of the rows, the column
+// strip and the row strip the window moved onto), each a 256-byte slot of wrBuf with its own bind groups
+const WO = new Int32Array(4), WR = new Float32Array(3 * 64), NRECT = new Int32Array(1);
+let wrBuf, bgWeatherR = [], bgColR = [];
 const CU = new Float32Array(32);
 // march cost instrumentation (URL steps=1): stats buffer (clouds.wgsl CST), read back every 16 frames into STEPS
 const NST = 84;
@@ -74,7 +78,8 @@ export function init(ctx) {
   const lWx = layout([
     { binding: 0, visibility: CS(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
     { binding: 1, visibility: CS(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
-    { binding: 2, visibility: CS(), buffer: { type: 'uniform' } }], 'cnWx');
+    { binding: 2, visibility: CS(), buffer: { type: 'uniform' } },
+    { binding: 3, visibility: CS(), buffer: { type: 'uniform' } }], 'cnWx');
   const cp = (l, entry, mod = nmod) => {
     d.pushErrorScope('validation');
     const lays = mod === nmod ? [ctx.bgl0, l] : [ctx.bgl0, clip.bgl, l];
@@ -105,7 +110,11 @@ export function init(ctx) {
   const wx = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudWx' });
   const wy = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudWy' });
   wxV = wx.createView(); wyV = wy.createView();
-  bgWeather = bgOf(lWx, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: { buffer: cuBuf } }]);
+  wrBuf = buffer(3 * 256, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'cloudWxRect');
+  for (let r = 0; r < 3; r++) {
+    bgWeatherR[r] = bgOf(lWx, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: { buffer: cuBuf } },
+      { binding: 3, resource: { buffer: wrBuf, offset: r * 256, size: 32 } }]);
+  }
   wxDesc = { label: 'cloud weather', timestampWrites: tsBoth(TS_WEATHER) };
   SKF = WN / 8;
   const skF = tex(SKF, SKF, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudSkipF' });
@@ -113,18 +122,19 @@ export function init(ctx) {
   skFV = skF.createView(); skCV = skC.createView();
   const tx = { sampleType: 'float', viewDimension: '2d' };
   const sto = { access: 'write-only', format: 'rgba16float', viewDimension: '2d' };
+  const cuB = { binding: 7, visibility: CS(), buffer: { type: 'uniform' } };
   const lSkF = layout([{ binding: 0, visibility: CS(), texture: tx }, { binding: 1, visibility: CS(), texture: tx },
-    { binding: 2, visibility: CS(), storageTexture: sto }, { binding: 5, visibility: CS(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } }], 'cnSkipF');
+    { binding: 2, visibility: CS(), storageTexture: sto }, { binding: 5, visibility: CS(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } }, cuB], 'cnSkipF');
   colV = tex(WN, WN, 'r32float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudColumn' }).createView();
   occV = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudOcc' }).createView();
   const lOcc = layout([{ binding: 0, visibility: CS(), texture: tx }, { binding: 1, visibility: CS(), texture: tx },
-    { binding: 5, visibility: CS(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } }, { binding: 6, visibility: CS(), storageTexture: sto }], 'cnOcc');
+    { binding: 5, visibility: CS(), texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } }, { binding: 6, visibility: CS(), storageTexture: sto }, cuB], 'cnOcc');
   const lSkC = layout([{ binding: 3, visibility: CS(), texture: tx }, { binding: 4, visibility: CS(), storageTexture: sto }], 'cnSkipC');
   const smod = shader(SKIP, 'cloudskip');
   const sp = (l, entry) => d.createComputePipeline({ label: entry, layout: d.createPipelineLayout({ bindGroupLayouts: [ctx.bgl0, l] }), compute: { module: smod, entryPoint: entry } });
   pSkipF = sp(lSkF, 'csSkipF'); pSkipC = sp(lSkC, 'csSkipC'); pOcc = sp(lOcc, 'csOcc');
-  bgOcc = bgOf(lOcc, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 5, resource: colV }, { binding: 6, resource: occV }]);
-  bgSkipF = bgOf(lSkF, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: skFV }, { binding: 5, resource: colV }]);
+  bgOcc = bgOf(lOcc, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 5, resource: colV }, { binding: 6, resource: occV }, { binding: 7, resource: { buffer: cuBuf } }]);
+  bgSkipF = bgOf(lSkF, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: skFV }, { binding: 5, resource: colV }, { binding: 7, resource: { buffer: cuBuf } }]);
   bgSkipC = bgOf(lSkC, [{ binding: 3, resource: skFV }, { binding: 4, resource: skCV }]);
 
   // ---- march ----
@@ -132,24 +142,33 @@ export function init(ctx) {
   const mmod = shader(CLIP + SKY + CLOUDS, 'clouds');
   pMarch = pipeline({ label: 'clouds', module: mmod, vs: 'vsC', fs: 'fsC', layouts: [ctx.bgl0, clip.bgl, blMarch],
     targets: [{ format: 'rgba16float' }, { format: 'rgba16float' }, { format: 'r16float' }] });
-  const lCol = layout([{ binding: 0, visibility: CS(), storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' } }], 'cnCol');
+  const lCol = layout([{ binding: 0, visibility: CS(), storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' } },
+    { binding: 1, visibility: CS(), buffer: { type: 'uniform' } }], 'cnCol');
   pCol = d.createComputePipeline({ label: 'csColumn', layout: d.createPipelineLayout({ bindGroupLayouts: [ctx.bgl0, clip.bgl, blMarch, lCol] }), compute: { module: mmod, entryPoint: 'csColumn' } });
-  bgCol = d.createBindGroup({ layout: lCol, entries: [{ binding: 0, resource: colV }] });
+  for (let r = 0; r < 3; r++) {
+    bgColR[r] = d.createBindGroup({ layout: lCol, entries: [{ binding: 0, resource: colV }, { binding: 1, resource: { buffer: wrBuf, offset: r * 256, size: 32 } }] });
+  }
 }
 
+const owned = [];
+let repS = null;
 export function bind(ctx, tg) {
   // half resolution; quarter on quality=low (the march is ~4x cheaper, the upsample hides most of it); a third in VR
   // (ctx.cloudDiv from main.js: every eye is large and the frame short)
   const k = ctx.cloudDiv || (ctx.quality === 0 ? 4 : 2);
   const w = Math.max(1, Math.ceil(tg.w / k)), h = Math.max(1, Math.ceil(tg.h / k));
   const RT = U.RENDER_ATTACHMENT | U.TEXTURE_BINDING;
-  clouds.view = tex(w, h, 'rgba16float', RT, { label: 'clouds' }).createView();
-  clouds.reflView = tex(w, h, 'rgba16float', RT, { label: 'cloudsRefl' }).createView();
-  clouds.distView = tex(w, h, 'r16float', RT, { label: 'cloudsDist' }).createView();
+  // the previous size's targets go (every dynres step rebinds: they used to pile up in VRAM until GC)
+  for (const t of owned) t.destroy();
+  owned.length = 0;
+  const T = (f, label) => { const x = tex(w, h, f, RT, { label }); owned.push(x); return x.createView(); };
+  clouds.view = T('rgba16float', 'clouds');
+  clouds.reflView = T('rgba16float', 'cloudsRefl');
+  clouds.distView = T('r16float', 'cloudsDist');
   clouds.w = w; clouds.h = h;
   CU[12] = w; CU[13] = h; CU[14] = 1 / w; CU[15] = 1 / h;
-  const rep = G.device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' });
-  bgMarch = bindGroup(blMarch, [cuBuf, baseV, detV, wxV, wyV, tg.distV, rep, ctx.linear, stBuf, skFV, skCV, occV]);
+  if (!repS) repS = G.device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' });
+  bgMarch = bindGroup(blMarch, [cuBuf, baseV, detV, wxV, wyV, tg.distV, repS, ctx.linear, stBuf, skFV, skCV, occV]);
   const at = (v) => ({ view: v, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } });
   marchDesc = { colorAttachments: [at(clouds.view), at(clouds.reflView), at(clouds.distView)], timestampWrites: tsBoth(TS_CLOUDS) };
   return clouds.view;
@@ -171,25 +190,55 @@ export function prepare(view) {
   CU.set(WX_BOLT, 24); // lightning (weather.js, set in prepareFrame)
   // the cloud sea's slab follows the rows (the Brocken-spectre encounter raises the Stone Forest sea, skyenc.js)
   if (CU[7] > 0) { let shi = 0; for (let r = 0; r < NREALM; r++) { const o = r * ROWF; if (TABLE[o + F.C1 * 4 + 3] > 0.001) shi = Math.max(shi, TABLE[o + F.C2 * 4 + 1] + 45); } CU[7] = shi; }
-  // column occupancy (csColumn): a quarter of the rows a frame while the window stands still (the clouds drift
-  // ~0.3 m in 4 frames, far inside the one-texel dilation); all of it when the window moved a texel
-  const moved = CU[0] !== COLW[0] || CU[1] !== COLW[1];
-  COLW[0] = CU[0]; COLW[1] = CU[1]; COLW[2] = (COLW[2] + 1) % 4;
-  CU[30] = COLW[2]; CU[31] = moved ? 1 : 4;
+  // the cells to evaluate (csWeather, then csColumn on the same cells): the textures are toroidal, so a window that
+  // moved keeps its content; a quarter of the rows a frame (the field drifts ~0.3 m in 4 frames; texels are 128 m)
+  // plus the strips the window moved onto. Everything on the first frame (shots), after a jump, or with ?wxfull=1.
+  const ox = (((d[32] / WTEX + 1048576.5) | 0) - 1048576) - WN / 2, oz = (((d[34] / WTEX + 1048576.5) | 0) - 1048576) - WN / 2;
+  const dx = ox - WO[0], dz = oz - WO[1];
+  let n = 0;
+  if (!WO[3] || WXFULL || dx > WN / 4 || dx < -WN / 4 || dz > WN / 4 || dz < -WN / 4) {
+    n = rect(n, ox, oz, WN, WN, 1, ox, oz);
+  } else {
+    WO[2] = (WO[2] + 1) & 3;
+    n = rect(n, ox, oz + ((((WO[2] - oz) % 4) + 4) % 4), WN, WN / 4, 4, ox, oz);
+    if (dx > 0) n = rect(n, WO[0] + WN, oz, dx, WN, 1, ox, oz); else if (dx < 0) n = rect(n, ox, oz, -dx, WN, 1, ox, oz);
+    if (dz > 0) n = rect(n, ox, WO[1] + WN, WN, dz, 1, ox, oz); else if (dz < 0) n = rect(n, ox, oz, WN, -dz, 1, ox, oz);
+  }
+  WO[0] = ox; WO[1] = oz; WO[3] = 1; NRECT[0] = n;
   G.queue.writeBuffer(cuBuf, 0, CU);
 }
+const WXFULL = new URLSearchParams(location.search).get('wxfull') === '1' ? 1 : 0; // A/B: the whole window every frame
+// rectangle k: world cells x0.. (w wide), rows z0, z0 + step, ... (h of them); window origin ox, oz (all in texels)
+function rect(k, x0, z0, w, h, step, ox, oz) {
+  const o = k * 64;
+  WR[o] = x0; WR[o + 1] = z0; WR[o + 2] = w; WR[o + 3] = h; WR[o + 4] = step; WR[o + 5] = ox; WR[o + 6] = oz;
+  return k + 1;
+}
+// the window texture holds nothing valid any more (rebuilt targets do not touch it; kept for symmetry with atmo)
+export function invalidate() { WO[3] = 0; }
 
 // returns 1 when this view also baked the weather window (timer slot TS_WEATHER)
 export function draw(ctx, enc, view) {
   let wx = 0;
   if (view === ctx.views[0]) {
     prepare(view);
+    G.queue.writeBuffer(wrBuf, 0, WR);
     const c = enc.beginComputePass(wxDesc);
     wx = 1;
-    c.setPipeline(pWeather); c.setBindGroup(0, view.bg0); c.setBindGroup(1, clip.bg); c.setBindGroup(2, bgWeather);
-    c.dispatchWorkgroups(WN / 8, WN / 8);
-    // column occupancy from the real cloud density (needs the march bind group: noise, window)
-    if (bgMarch) { c.setPipeline(pCol); c.setBindGroup(2, bgMarch); c.setBindGroup(3, bgCol); c.dispatchWorkgroups(WN / 8, WN / 8); }
+    const n = NRECT[0];
+    c.setPipeline(pWeather); c.setBindGroup(0, view.bg0); c.setBindGroup(1, clip.bg);
+    for (let r = 0; r < n; r++) {
+      c.setBindGroup(2, bgWeatherR[r]);
+      c.dispatchWorkgroups((WR[r * 64 + 2] + 7) >> 3, (WR[r * 64 + 3] + 7) >> 3);
+    }
+    // column occupancy from the real cloud density (needs the march bind group: noise, window), same cells
+    if (bgMarch) {
+      c.setPipeline(pCol); c.setBindGroup(2, bgMarch);
+      for (let r = 0; r < n; r++) {
+        c.setBindGroup(3, bgColR[r]);
+        c.dispatchWorkgroups((WR[r * 64 + 2] + 7) >> 3, (WR[r * 64 + 3] + 7) >> 3);
+      }
+    }
     // empty-space maps from the window just written (the march skips clear air with them)
     c.setPipeline(pSkipF); c.setBindGroup(1, bgSkipF); c.dispatchWorkgroups(SKF / 8, SKF / 8);
     c.setPipeline(pSkipC); c.setBindGroup(1, bgSkipC); c.dispatchWorkgroups(SKF / 16, SKF / 16);

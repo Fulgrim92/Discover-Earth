@@ -122,7 +122,8 @@ lace needs swell that reaches the shore.
 
 All HDR in `rgba16float`. Reverse-Z depth. One frame, per view:
 
-1. **Clipmap bake** (only when a level's snapped centre moves; at most one level per frame). 8 levels of 512x512
+1. **Clipmap bake** (only when a level's snapped centre moves; at most one level in progress, its terrain evaluation
+   spread over 3 frames in row bands and the level swapped in whole on the 4th; all at once on frame 0 and in shots). 8 levels of 512x512
    `rgba16float`: `height, dH/dx, dH/dz, aux` plus a second `rgba8unorm` target for material masks (strata phase,
    wetness/flow, canopy, glow). Level `i` texel = `0.5 * 2^i` m (L0 = 256 m across, L7 = 32 km). Fragment shader
    evaluates the shared terrain function. No CPU work.
@@ -145,6 +146,12 @@ All HDR in `rgba16float`. Reverse-Z depth. One frame, per view:
 
 Dynamic resolution holds the frame budget (scale 0.6-1.0 of the internal targets), driven by `timestamp-query`
 where available.
+A step down must pay: GPUs lower their clocks when a frame leaves them idle, so a GPU time over target does not
+always mean too many pixels (on the RX 6650 XT the resolution-independent atmo and weather passes took twice as long
+at scale 0.6 and the frame saved 1.2 ms instead of ~6). A step that saves less than a quarter of what its pixel
+count predicts is undone and its scale held as a floor (dynres.js, tools/dyntest.mjs). Fixed-size per-frame work is
+amortised: the weather window and the cloud-shadow map are toroidal and re-evaluate a quarter of their rows a frame
+plus the strips the window moved onto; the realm map is rebaked in 8 slices into a second texture and swapped in.
 
 ### The shared terrain function
 
@@ -227,7 +234,9 @@ orbit, present, alloc, dynres, target, hdr, stride, inflight, ...) is at the top
 grabbing; outside shot mode `ready` turns true once the pipelines have compiled and the first frame has finished.
 
 Benching on the reference machine: `?bench=1` renders a fixed 1920x1080 canvas with dynamic resolution on (`dynres=0`
-for a fixed internal 1920x1080). `off=<names>` switches costs off one by one (flora, fauna, particles, tshadow,
+for a fixed internal 1920x1080). The report also splits the frame and pass times by route segment
+(`segments`), by camera realm (`realms`), lists the slowest frames with where they were (`worst`), and gives the
+statistics without frame 0 (`afterFirst`: frame 0 bakes every clip level and the realm map at once). `off=<names>` switches costs off one by one (flora, fauna, particles, tshadow,
 tdetail, tao, fshadow, clouds, cloudshadow, water, rings, drone, msaa, or `all`): bits in `Frame.flags`, named
 `OFF_*` in common.wgsl. `split=1` splits the opaque pass into terrain / flora / fauna and times each (`gpuPassMs`
 opaque = terrain + sky + drone); it adds an MSAA store and load per split, so compare totals with `split=0`. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.

@@ -11,6 +11,7 @@ function reset(o) {
   Object.assign(dyn, {
     enabled: true, timer: true, target: 11, vsyncTarget: 17.5, scale: 1, changes: 0, minSeen: 1, scaleSum: 0, scaleN: 0,
     over: 0, under: 0, cool: 0, upHold: 2, lastUp: -1e9, ignoreBefore: 0, ema: 0, emaN: 0, now: 0,
+    check: 0, preEma: 0, preScale: 1, floor: 0, floorUntil: 0, floorHold: 15, unpaid: 0,
   }, o || {});
 }
 // run `seconds` at `hz`; gpu(frame, scale) -> ms at that scale. Returns the scale trace (one entry per second).
@@ -106,6 +107,32 @@ test('no GPU timer: frame delta against the vsync target', () => {
   const s = dyn.scale;
   assert(s < 0.85, 'scale ' + s);
   return 'scale ' + s;
+});
+
+// a GPU that lowers its clock when a frame leaves it idle (DVFS): the work shrinks with the pixels, but the clock drops
+// with it, so the measured time barely falls (the RX 6650 XT bench: fixed-size passes took 2x as long at scale 0.6)
+const dvfs = (full, fixed, floorMs) => (f, s) => {
+  const w = fixed + (full - fixed) * s * s;            // work at full clock
+  const k = Math.min(1, Math.max(0.45, w / floorMs));  // clock factor: the governor keeps the GPU about this busy
+  return w / k;
+};
+test('clock drops with the load (DVFS): a step down that does not pay is undone, no slide to the floor', () => {
+  reset();
+  const g = dvfs(12.5, 2, 12.5), tr = run(180, g);
+  const late = tr.slice(30);
+  const mean = late.reduce((a, b) => a + b, 0) / late.length;
+  assert(Math.min(...late) >= 0.9, 'sank to ' + Math.min(...late) + ': ' + tr.join(','));
+  assert(mean >= 0.95, 'mean scale ' + mean.toFixed(3));
+  assert(dyn.unpaid > 0, 'never judged a step as unpaid');
+  return 'scale ' + dyn.scale + ', mean ' + mean.toFixed(3) + ', ' + dyn.unpaid + ' unpaid steps undone, ' + dyn.changes + ' changes';
+});
+
+test('a step that pays is kept (no false undo under 25% noise on a real pixel load)', () => {
+  reset(); seed = 11;
+  run(120, (f, s) => load(16)(f, s) * (1 + 0.5 * noise()));
+  assert(dyn.scale < 0.95, 'did not step down for a real pixel load: ' + dyn.scale);
+  assert(load(16)(0, dyn.scale) <= dyn.target * 1.1, 'settled over target: scale ' + dyn.scale);
+  return 'scale ' + dyn.scale + ', ' + dyn.unpaid + ' undone, ' + dyn.changes + ' changes';
 });
 
 test('disabled: never changes', () => {
