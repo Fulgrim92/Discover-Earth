@@ -1,0 +1,89 @@
+{
+ "defaults": {
+  "w": 960,
+  "h": 540,
+  "t": 30,
+  "hud": 0,
+  "fov": 62
+ },
+ "shots": [
+  {
+   "name": "transit_a",
+   "params": {
+    "campose": "-204.38,155.32,55.46,-0.03915971517562866,0.6729041337966919,0.03571389243006706,0.7378286123275757,1.1344640254974365"
+   }
+  },
+  {
+   "name": "transit_b",
+   "params": {
+    "campose": "-700,157,14,-0.03915971517562866,0.6729041337966919,0.03571389243006706,0.7378286123275757,1.1344640254974365"
+   }
+  },
+  {
+   "name": "home_rings",
+   "params": {
+    "realm": 0,
+    "pos": "5,18,-6",
+    "agl": 1,
+    "yaw": 120,
+    "pitch": -6
+   }
+  },
+  {
+   "name": "stone_rings",
+   "params": {
+    "realm": 3,
+    "pos": "0,330,20",
+    "yaw": 80,
+    "pitch": -14
+   }
+  },
+  {
+   "name": "lumen_rings",
+   "params": {
+    "realm": 5,
+    "pos": "-80,20,-20",
+    "agl": 1,
+    "yaw": 300,
+    "pitch": -4
+   }
+  },
+  {
+   "name": "home_high",
+   "params": {
+    "realm": 0,
+    "pos": "-600,520,900",
+    "agl": 1,
+    "yaw": 15,
+    "pitch": -16
+   }
+  },
+  {
+   "name": "mirror_high",
+   "params": {
+    "realm": 2,
+    "pos": "0,320,0",
+    "yaw": 70,
+    "pitch": -14
+   }
+  },
+  {
+   "name": "atoll_high",
+   "params": {
+    "realm": 6,
+    "pos": "2500,400,600",
+    "yaw": 283,
+    "pitch": -10
+   }
+  },
+  {
+   "name": "alpine_high",
+   "params": {
+    "realm": 8,
+    "pos": "0,1750,2500",
+    "yaw": 0,
+    "pitch": -18
+   }
+  }
+ ]
+}

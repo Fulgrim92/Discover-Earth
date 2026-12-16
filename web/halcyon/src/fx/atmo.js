@@ -13,7 +13,7 @@ const TW = 64, TH = 32, SW = 256, SH = 129;
 let pT, pS, bgF, bgT, bgS, auBuf;
 const AU = new Float32Array(4);
 
-let CTX = null, SO = 0, FL = 0, OFFB = 0, baked = false;
+let CTX = null, SO = 0, FL = 0, OFFB = 0, CO = 0, baked = false;
 // the map is toroidal (common.wgsl csmS): origin in texels last frame, row phase, valid; up to 3 rectangles of cells
 // a frame (a quarter of the rows: the field drifts ~0.3 m in 4 frames, texels are 48 m; plus the strips the window
 // moved onto), each in a 256-byte slot of srBuf with its own bind group
@@ -21,10 +21,11 @@ const MO = new Int32Array(4), SRR = new Float32Array(3 * 64), NSR = new Int32Arr
 let srBuf, bgCR = [];
 const FULL = new URLSearchParams(location.search).get('wxfull') === '1' ? 1 : 0; // A/B: the whole map every frame
 // sunOfs: FO.sun in the frame uniforms (FR.sun.w is the drift); flagsOfs: FO.flags (yzw: the cloud-shadow map's
-// origin and texel size); offBit: OFF_ATMO; realmBuf: the realm table (the shadow map blends realms)
-export function init(ctx, sunOfs, flagsOfs, offBit, realmBuf) {
+// origin and texel size); offBit: OFF_ATMO; realmBuf: the realm table (the shadow map blends realms); csmoOfs:
+// FO.csmo (xy: the map origin's place in its torus as a uv shift)
+export function init(ctx, sunOfs, flagsOfs, offBit, realmBuf, csmoOfs) {
   BDESC.timestampWrites = tsBoth(TS_ATMO); // perf timer (terrain-art: every pass in a frame is timed)
-  CTX = ctx; SO = sunOfs; FL = flagsOfs; OFFB = offBit;
+  CTX = ctx; SO = sunOfs; FL = flagsOfs; OFFB = offBit; CO = csmoOfs;
   const d = G.device;
   const U = GPUTextureUsage;
   const trans = tex(TW, TH, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'atmoTrans' });
@@ -93,6 +94,8 @@ export function bake(enc, cam) {
     if (dz > 0) n = rect(n, ox, MO[1] + CSM_N, CSM_N, dz, 1, ox, oz); else if (dz < 0) n = rect(n, ox, oz, CSM_N, -dz, 1, ox, oz);
   }
   MO[0] = ox; MO[1] = oz; MO[3] = 1; NSR[0] = n;
+  // the origin's texel in the torus as a uv shift (common.wgsl csmS; once here instead of integer modulos per fetch)
+  fr[CO] = (((ox % CSM_N) + CSM_N) % CSM_N) / CSM_N; fr[CO + 1] = (((oz % CSM_N) + CSM_N) % CSM_N) / CSM_N;
   G.queue.writeBuffer(srBuf, 0, SRR);
   const c = enc.beginComputePass(BDESC);
   // cloud shadows move with the wind: a quarter of the map every frame (0.07 M texels, one coverage lookup each)

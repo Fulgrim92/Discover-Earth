@@ -38,7 +38,7 @@
 //                    xrvig=<0..1> (force the FPV comfort vignette, shots); xrenter=1 enters VR at once (alloc gate)
 // Debug: dbg=1 no water, 2 terrain albedo, 3 sun shadow, 4 terrain normal, 5 water reflection only, 6 water
 // refraction only, 7 water normal, 8 no fog, 9 no clouds. staged=1 (+verbose=1) times each pass of a static shot separately
-// (reps=<n>, tvars=<masks>: repeated terrain shade timing, tools/tcost.mjs).
+// (reps=<n>, tvars=<masks>: repeated terrain shade timing, creps=<n>: the cloud march, tools/tcost.mjs).
 import { G, H, fail, initDevice, Unsupported, bgl, bindGroup, tex, buffer, FRAME_FLOATS, VIEW_FLOATS, FO, VO, pipelinesReady,
   setTimerBase, tsBoth, TS_TSHADE, TS_ATMO, TS_RMAP, TS_FPREP, TS_BAKE, TS_OPAQUE, TS_CLOUDS, TS_COMPOSITE, TS_FX, TS_BLOOM, TS_FINAL, TS_LIFE, TS_WEATHER,
   TS_FLORA, TS_FAUNA } from './gpu.js';
@@ -336,7 +336,7 @@ async function init() {
   realmBufG = realmBuf; // rewritten each frame as the suns move (skyTime)
   G.queue.writeBuffer(realmBuf, 0, TABLE);
   ctx.bgl0 = bgl('uurfsf', 'g0'); // + the sky-view LUT and its sampler (fx/atmo.js)
-  atmo.init(ctx, FO.sun, FO.flags, OFF_ATMO, realmBuf);
+  atmo.init(ctx, FO.sun, FO.flags, OFF_ATMO, realmBuf, FO.csmo);
   ctx.linear = d.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
   nViews = P.stereo ? 2 : 1;
   for (let i = 0; i < 2; i++) {
@@ -1111,6 +1111,9 @@ async function stagedFrame() {
   keep('terrain shade', tv[0]);
   for (let m = 1; m < masks.length; m++) keep('terrain shade ' + m, tv[m]);
   await log('clouds', (enc) => clouds.draw(ctx, enc, v));
+  // creps=<n>: the cloud march alone n times (median and minimum as 'clouds march'; tools/tcost.mjs --stage clouds)
+  const creps = num('creps', 0) | 0;
+  if (creps > 0) { const tc = []; for (let r = 0; r < creps; r++) tc.push(await once((enc) => clouds.march(ctx, enc, v))); keep('clouds march', tc); }
   await log('composite', (enc) => composite.draw(ctx, enc, v));
   await log('particles', (enc) => particles.draw(ctx, enc, v));
   await log('fx', (enc) => rings.pass(ctx, enc, v, drone.drawFx));

@@ -19,6 +19,7 @@ struct Frame {
   bolt: vec4f,   // lightning (weather.js WX_BOLT): x, z, intensity (0 none), seconds into the flash
   dw: vec4f,     // drone downwash on the surface: drone x, z, height above the surface (m), strength 0..1.6 (0 = none;
                  // sim drone.js S_WASH): dwWind (grass) and dwWater (ripples, spray) below
+  csmo: vec4f,   // xy: the cloud-shadow map origin's texel in its torus / N (fx/atmo.js; the uv shift of csmS), zw 0
 }
 
 // Ablation bits (URL ?off=flora,fauna,...; main.js OFF_NAMES). A set bit switches that cost off: draws are skipped
@@ -338,7 +339,7 @@ struct CloudU {
   camW: vec4f,  // their weights
   bolt: vec4f,  // lightning: x, z, intensity (0 none), seconds into the flash (weather.js)
   dbg: vec4f,   // x: 1 = count march steps into the stats buffer (URL steps=1, fx/clouds.js); y: noskip;
-                // z, w: csColumn row phase and stride
+                // z, w: the window origin's texel in the torus / N (wxTex(0) / N: the uv shift of clouds.wgsl wtuv)
 }
 
 // The weather window (wx, wy, column occupancy) is stored toroidally: the texel of world cell c is c mod N, so the
@@ -412,8 +413,7 @@ fn csmUV(xz: vec2f) -> vec2f { return (xz - FR.flags.yz) / (FR.flags.w * f32(tex
 // inside the window, the edge texel beyond it, as the clamp-to-edge lookup was
 fn csmS(uv: vec2f) -> vec4f {
   let n = f32(textureDimensions(csmT).x);
-  let o = vec2f(wxTorus(vec2i(round(FR.flags.yz / FR.flags.w)), i32(n))) / n;
-  return textureSampleLevel(csmT, atmoS, clamp(uv, vec2f(0.5 / n), vec2f(1.0 - 0.5 / n)) + o, 0.0);
+  return textureSampleLevel(csmT, atmoS, clamp(uv, vec2f(0.5 / n), vec2f(1.0 - 0.5 / n)) + FR.csmo.xy, 0.0);
 }
 fn csmIn(uv: vec2f) -> bool { return FR.flags.w > 0.0 && all(uv > vec2f(0.002)) && all(uv < vec2f(0.998)); }
 

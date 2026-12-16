@@ -5,7 +5,8 @@
 // fph=1080 (default here) scales the detail footprint so a small frame does the per-pixel work of a 1080p one.
 //
 // Usage: node tools/tcost.mjs <steps.json> [--pages a.html,b.html] [--only n1,n2] [--reps 7] [--w 320 --h 180]
-//          [--set k=v;k=v] [--fph 1080] [--tvars 0,1,2] [--work] [--out out/tcost]
+//          [--set k=v;k=v] [--fph 1080] [--tvars 0,1,2] [--work] [--stage clouds] [--out out/tcost]
+// --stage clouds: time the cloud march instead (main.js creps=: the march pass alone, reps times; median wall time).
 // Without --pages it measures dist/index.html. --tvars: in each page, time the pass once per profiling mask
 // (terrain.wgsl tprof, View.skew.w) in interleaved rounds: the steadiest comparison, as SwiftShader times of one
 // build drift by 10-20 % from page to page.
@@ -28,6 +29,7 @@ const pages = (opt('--pages') || path.join(root, 'dist/index.html')).split(',').
 const only = opt('--only') ? opt('--only').split(',') : null;
 const reps = +opt('--reps', 7), W = +opt('--w', 320), Hh = +opt('--h', 180), fph = opt('--fph', '1080');
 const tvars = opt('--tvars', ''), nv = tvars ? tvars.split(',').length : 1, work = args.includes('--work');
+const stage = opt('--stage', 'terrain');
 const out = path.resolve(opt('--out', path.join(root, 'out/tcost')));
 const extra = {};
 if (opt('--set')) for (const kv of opt('--set').split(';')) { const i = kv.indexOf('='); extra[kv.slice(0, i)] = kv.slice(i + 1); }
@@ -41,7 +43,7 @@ try {
     if (only && !only.includes(s.name)) continue;
     const row = { shot: s.name, ms: [] };
     for (const pg of pages) {
-      const params = Object.assign({}, spec.defaults || {}, s.params || {}, work ? { w: W, h: Hh, tcost: 1, fph } : { w: W, h: Hh, staged: 1, reps, fph }, extra);
+      const params = Object.assign({}, spec.defaults || {}, s.params || {}, work ? { w: W, h: Hh, tcost: 1, fph } : stage === 'clouds' ? { w: W, h: Hh, staged: 1, reps: 1, creps: reps } : { w: W, h: Hh, staged: 1, reps, fph }, extra);
       if (tvars) params.tvars = tvars;
       const q = new URLSearchParams({ shot: '1' });
       for (const k in params) q.set(k, String(params[k]));
@@ -56,6 +58,7 @@ try {
       await page.close();
       if (st.e || errors.length) { console.error('FAIL ' + s.name + ' ' + pg + ': ' + (st.e || errors.join(' | '))); process.exitCode = 1; for (let m = 0; m < nv; m++) row.ms.push(null); continue; }
       if (work) { row.ms.push(+st.w.wavePerPx.toFixed(2)); (row.ideal = row.ideal || []).push(+st.w.idealPerPx.toFixed(2)); (row.share = row.share || []).push(+st.w.terrainShare.toFixed(3)); continue; }
+      if (stage === 'clouds') { row.ms.push(+st.s['clouds march'].toFixed(1)); (row.min = row.min || []).push(+st.s['clouds march min'].toFixed(1)); continue; }
       for (let m = 0; m < nv; m++) {
         const k = 'terrain shade' + (m ? ' ' + m : '');
         row.ms.push(+st.s[k].toFixed(1)); (row.min = row.min || []).push(+st.s[k + ' min'].toFixed(1));

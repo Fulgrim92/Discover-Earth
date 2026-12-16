@@ -205,6 +205,9 @@ export function prepare(view) {
     if (dz > 0) n = rect(n, ox, WO[1] + WN, WN, dz, 1, ox, oz); else if (dz < 0) n = rect(n, ox, oz, WN, -dz, 1, ox, oz);
   }
   WO[0] = ox; WO[1] = oz; WO[3] = 1; NRECT[0] = n;
+  // the window origin's place in the torus as a uv shift (clouds.wgsl wtuv): computed here once, not per sample (two
+  // integer modulos per axis on every weather fetch of the march were a fifth of its cost)
+  CU[30] = (((ox % WN) + WN) % WN) / WN; CU[31] = (((oz % WN) + WN) % WN) / WN;
   G.queue.writeBuffer(cuBuf, 0, CU);
 }
 const WXFULL = new URLSearchParams(location.search).get('wxfull') === '1' ? 1 : 0; // A/B: the whole window every frame
@@ -245,6 +248,11 @@ export function draw(ctx, enc, view) {
     c.setPipeline(pOcc); c.setBindGroup(1, bgOcc); c.dispatchWorkgroups(WN / 8, WN / 8);
     c.end();
   }
+  march(ctx, enc, view);
+  return wx;
+}
+// the march alone (draw runs it after the weather pass; staged shots time it on its own: main.js creps=)
+export function march(ctx, enc, view) {
   const counting = CU[28] > 0 && view === ctx.views[0];
   if (counting) enc.clearBuffer(stBuf);
   const p = enc.beginRenderPass(marchDesc);
@@ -252,7 +260,6 @@ export function draw(ctx, enc, view) {
   p.setBindGroup(0, view.bg0); p.setBindGroup(1, clip.bg); p.setBindGroup(2, bgMarch);
   p.draw(3); p.end();
   if (counting && !stBusy && (++stFrame & 3) === 0) { enc.copyBufferToBuffer(stBuf, 0, stRead, 0, NST * 4); stBusy = true; pendingRead = 1; }
-  return wx;
 }
 
 // after the frame's submit (main.js): map the copy made this frame; instrumentation only (it allocates)

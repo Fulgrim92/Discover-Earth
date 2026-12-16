@@ -36,8 +36,9 @@ fn remap(x: f32, a: f32, b: f32, c: f32, d: f32) -> f32 { return c + (x - a) / (
 
 // weather: wx = (coverage, base, top, density), wy = (type, erosion, sea amount, sea top)
 fn wuv(xz: vec2f) -> vec2f { return (xz - CU.win.xy) / (CU.win.z * CU.win.w); }
-// the textures are toroidal (common.wgsl wxTex): shift the window uv by the origin's texel in the torus and wrap
-fn wtuv(uv: vec2f) -> vec2f { return uv + vec2f(wxTex(vec2i(0), CU.win)) / CU.win.w; }
+// the textures are toroidal (common.wgsl wxTex): shift the window uv by the origin's texel in the torus (CU.dbg.zw,
+// set by fx/clouds.js) and wrap
+fn wtuv(uv: vec2f) -> vec2f { return uv + CU.dbg.zw; }
 // (clamped half a texel inside the window: beyond it the edge texel, as the clamp-to-edge sampler gave before the
 // window was toroidal, not the far side wrapped round)
 fn wclamp(uv: vec2f) -> vec2f { return clamp(uv, vec2f(0.5 / CU.win.w), vec2f(1.0 - 0.5 / CU.win.w)); }
@@ -318,17 +319,32 @@ fn skipEmpty(ro: vec3f, d: vec3f, t: f32, t1: f32, sea: bool) -> vec2f {
   }
   return vec2f(tt, tt);
 }
-// finest level: walk the 128 m columns (one fetch each) to the first one whose cloud could touch the ray there
-fn skipCols(ro: vec3f, d: vec3f, t: f32, t1: f32, sea: bool) -> f32 {
+// finest level: walk the 128 m columns (one fetch each) to the first one whose cloud could touch the ray there.
+// A 1 km fine cell (8x8 columns) that the fine map calls empty for the ray's stretch through it is crossed in one
+// step: its texel holds the max coverage, min base and max top over a superset of every column texel inside it (the
+// columns' 3x3 dilation stays within its 10x10), so every column the walk would visit there is empty too, and the
+// cell's exit is computed in column units from the same face as the last column's (the same number): the walk ends
+// where the column-by-column walk ends, with a fetch per empty kilometre instead of up to 15.
+// known: the end of the fine cell skipEmpty last found non-empty (no need to ask the fine map before it)
+fn skipCols(ro: vec3f, d: vec3f, t: f32, t1: f32, sea: bool, known: f32) -> f32 {
   let nf = f32(textureDimensions(skO).x);
   let bs = CU.win.z;
+  let B = nf / f32(textureDimensions(skF).x); // columns per fine cell (8)
   var tt = t;
+  var fineAt = select(-1.0, known, t < known); // the walk is inside a fine cell known to hold cloud until this t
   for (var k = 0; k < 160; k++) {
     if (tt >= t1) { return tt; }
     let p = ro + d * tt;
     let b = (p.xz - CU.win.xy) / bs;
     if (any(b < vec2f(0.0)) || any(b >= vec2f(nf))) { return tt; }
     cS++;
+    if (tt >= fineAt) {
+      let bF = floor(b / B) * B;
+      let teF = max(cellExit(ro, d, bF, B, bs), tt);
+      if (cellEmpty(textureLoad(skF, vec2i(bF / B), 0), p.y, ro.y + d.y * min(teF, t1), sea)) { tt = teF + 0.05; continue; }
+      fineAt = teF;
+      cS++;
+    }
     let bf = floor(b);
     let te = max(cellExit(ro, d, bf, 1.0, bs), tt);
     if (!cellEmpty(textureLoad(skO, vec2i(bf), 0), p.y, ro.y + d.y * min(te, t1), sea)) { return tt; }
@@ -388,7 +404,7 @@ fn marchSeg(ro: vec3f, d: vec3f, t0: f32, t1: f32, n: i32, jit: f32, sea: bool, 
     }
     // then column by column inside the non-empty cell (most of a fair-weather cumulus cell is clear air)
     if (empty > 0 && CU.dbg.y == 0.0) {
-      let tn = skipCols(ro, d, t, t1, sea);
+      let tn = skipCols(ro, d, t, t1, sea, askAt);
       if (tn > t + 0.5) {
         t = tn + clamp(tn * kf, fmin, fmax) * jit; lastDt = 0.0;
         if (t >= t1) { break; }

@@ -152,6 +152,9 @@ at scale 0.6 and the frame saved 1.2 ms instead of ~6). A step that saves less t
 count predicts is undone and its scale held as a floor (dynres.js, tools/dyntest.mjs). Fixed-size per-frame work is
 amortised: the weather window and the cloud-shadow map are toroidal and re-evaluate a quarter of their rows a frame
 plus the strips the window moved onto; the realm map is rebaked in 8 slices into a second texture and swapped in.
+Where a toroidal texture is sampled, the window origin's place in the torus is a uv shift computed once per frame on
+the CPU (CloudU.dbg.zw, Frame.csmo), never per sample: integer modulos in every weather fetch of the cloud march
+(about 14 per lit sample) and every cloud-shadow and veil lookup cost more than the textures saved.
 
 ### The shared terrain function
 
@@ -245,7 +248,8 @@ Terrain shading cost: `tcost=1` counts each pixel's work in the deferred terrain
 value noise with derivatives is 1 unit, a 3D noise 2.2, a hash 0.22, fetches and lighting a fixed 10) and its
 8x8-tile maximum, the work a GPU wave runs; the bench report gives it per segment (`tshadeWork`), with `fph=1080` a
 small SwiftShader run does the per-pixel work of 1080p. `tools/tcost.mjs` reports it per camera (`--work`) or times the
-pass repeatedly (`reps=`, `tvars=`). SwiftShader runs both sides of every branch, so its pass times measure the code a
+pass repeatedly (`reps=`, `tvars=`); `--stage clouds` times the cloud march the same way (`creps=`) over
+`tools/shots/ccost.json` (the bench's transit camera, its Home, Stone and Lumen views and cloudy realm views). SwiftShader runs both sides of every branch, so its pass times measure the code a
 pixel could run, not what it skips: a skipped noise saves time only on a real GPU, and only the work count shows it.
 Calibrate on the reference PC: tshade ms / tshadeWork units over the bench route. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
 
