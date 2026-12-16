@@ -89,6 +89,29 @@ fn hu(x: i32, y: i32, s: u32) -> u32 {
 fn hf(x: i32, y: i32, s: u32) -> f32 { return f32(hu(x, y, s) >> 8u) * (1.0 / 16777216.0); }
 fn hu3(x: i32, y: i32, z: i32) -> u32 { return hu(x, y, u32(z) * 0x9e3779b9u + 7u); }
 fn hf3(x: i32, y: i32, z: i32) -> f32 { return f32(hu3(x, y, z) >> 8u) * (1.0 / 16777216.0); }
+// The same hashes for the corners of a lattice cell, bit for bit: hu is fin(x K1 ^ y K2 ^ s K3), and (x + 1) K1 =
+// x K1 + K1 in wrapping u32 arithmetic, so a cell's 4 (2D) or 8 (3D) corners need the three products once and then
+// two multiplies each (the finaliser) instead of five or six (integer multiplies run at a quarter rate on RDNA2).
+// HZ1: hu3's step in s per unit of z times K3, i.e. 0x9e3779b9 * 0xcb1ab31f mod 2^32.
+const HK1: u32 = 0x8da6b343u; const HK2: u32 = 0xd8163841u; const HK3: u32 = 0xcb1ab31fu; const HZ1: u32 = 0x029e1867u;
+fn hfFin(h0: u32) -> f32 {
+  var h = h0;
+  h ^= h >> 16u; h *= 0x7feb352du;
+  h ^= h >> 15u; h *= 0x846ca68bu;
+  h ^= h >> 16u;
+  return f32(h >> 8u) * (1.0 / 16777216.0);
+}
+// hf3 at the 8 corners of cell (x, y, z): (x, y, z), (x+1, y, z), (x, y+1, z), (x+1, y+1, z), then the same at z + 1
+struct H8 { a: vec4f, b: vec4f }
+fn hf3Cell(x: i32, y: i32, z: i32) -> H8 {
+  let x0 = u32(x) * HK1; let x1 = x0 + HK1;
+  let y0 = u32(y) * HK2; let y1 = y0 + HK2;
+  let z0 = (u32(z) * 0x9e3779b9u + 7u) * HK3; let z1 = z0 + HZ1;
+  var o: H8;
+  o.a = vec4f(hfFin(x0 ^ y0 ^ z0), hfFin(x1 ^ y0 ^ z0), hfFin(x0 ^ y1 ^ z0), hfFin(x1 ^ y1 ^ z0));
+  o.b = vec4f(hfFin(x0 ^ y0 ^ z1), hfFin(x1 ^ y0 ^ z1), hfFin(x0 ^ y1 ^ z1), hfFin(x1 ^ y1 ^ z1));
+  return o;
+}
 
 // smoothstep that also works with e0 > e1 (mirrored in world.js)
 fn sstep(e0: f32, e1: f32, x: f32) -> f32 {
@@ -133,11 +156,14 @@ fn vnoised(p: vec2f, s: u32) -> vec3f {
   let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-  let ix = i32(i.x); let iy = i32(i.y);
-  let a = hf(ix, iy, s) * 2.0 - 1.0;
-  let b = hf(ix + 1, iy, s) * 2.0 - 1.0;
-  let c = hf(ix, iy + 1, s) * 2.0 - 1.0;
-  let d = hf(ix + 1, iy + 1, s) * 2.0 - 1.0;
+  // hf at the four corners, sharing the products (hfFin: same bits as hf)
+  let x0 = u32(i32(i.x)) * HK1; let x1 = x0 + HK1;
+  let y0 = u32(i32(i.y)) * HK2; let y1 = y0 + HK2;
+  let sk = s * HK3;
+  let a = hfFin(x0 ^ y0 ^ sk) * 2.0 - 1.0;
+  let b = hfFin(x1 ^ y0 ^ sk) * 2.0 - 1.0;
+  let c = hfFin(x0 ^ y1 ^ sk) * 2.0 - 1.0;
+  let d = hfFin(x1 ^ y1 ^ sk) * 2.0 - 1.0;
   let k1 = b - a; let k2 = c - a; let k3 = a - b - c + d;
   return vec3f(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du.x * (k1 + k3 * u.y), du.y * (k2 + k3 * u.x));
 }
@@ -155,9 +181,9 @@ fn fbm(p: vec2f, oct: i32, seed: u32) -> f32 {
 fn vn3(p: vec3f) -> f32 {
   let i = floor(p); let f = p - i;
   let u = f * f * (3.0 - 2.0 * f);
-  let x = i32(i.x); let y = i32(i.y); let z = i32(i.z);
-  let a = mix(mix(hf3(x, y, z), hf3(x + 1, y, z), u.x), mix(hf3(x, y + 1, z), hf3(x + 1, y + 1, z), u.x), u.y);
-  let b = mix(mix(hf3(x, y, z + 1), hf3(x + 1, y, z + 1), u.x), mix(hf3(x, y + 1, z + 1), hf3(x + 1, y + 1, z + 1), u.x), u.y);
+  let hc = hf3Cell(i32(i.x), i32(i.y), i32(i.z));
+  let a = mix(mix(hc.a.x, hc.a.y, u.x), mix(hc.a.z, hc.a.w, u.x), u.y);
+  let b = mix(mix(hc.b.x, hc.b.y, u.x), mix(hc.b.z, hc.b.w, u.x), u.y);
   return mix(a, b, u.z) * 2.0 - 1.0;
 }
 

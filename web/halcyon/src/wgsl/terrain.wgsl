@@ -78,9 +78,9 @@ fn vn3d(p: vec3f) -> vec4f {
   let i = floor(p); let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-  let x = i32(i.x); let y = i32(i.y); let z = i32(i.z);
-  let a = hf3(x, y, z); let b = hf3(x + 1, y, z); let c = hf3(x, y + 1, z); let d = hf3(x + 1, y + 1, z);
-  let e = hf3(x, y, z + 1); let g = hf3(x + 1, y, z + 1); let k = hf3(x, y + 1, z + 1); let l = hf3(x + 1, y + 1, z + 1);
+  let hc = hf3Cell(i32(i.x), i32(i.y), i32(i.z)); // the 8 corner hashes, sharing their products (common.wgsl)
+  let a = hc.a.x; let b = hc.a.y; let c = hc.a.z; let d = hc.a.w;
+  let e = hc.b.x; let g = hc.b.y; let k = hc.b.z; let l = hc.b.w;
   let k1 = b - a; let k2 = c - a; let k3 = e - a; let k4 = a - b - c + d; let k5 = a - c - e + k; let k6 = a - b - e + g;
   let k7 = -a + b + c - d + e - g - k + l;
   let v = a + k1 * u.x + k2 * u.y + k3 * u.z + k4 * u.x * u.y + k5 * u.y * u.z + k6 * u.z * u.x + k7 * u.x * u.y * u.z;
