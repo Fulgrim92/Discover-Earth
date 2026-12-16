@@ -180,6 +180,12 @@ function summarise(col, keep) {
   const r3 = (x) => Math.round(x * 1000) / 1000;
   return { avg: r3(sum / a.length), p50: r3(pick(0.5)), p99: r3(pick(0.99)), max: r3(a[a.length - 1]), n: a.length };
 }
+// 1 - GPU frame / frame interval over the frames after frame 0 that have both (benchReport gpuIdleShare)
+function idleShare() {
+  let f = 0, g = 0;
+  for (let r = 1; r < recN; r++) { const gv = rec[r * REC_W + 2], fv = rec[r * REC_W]; if (gv === gv && fv > 0) { f += fv; g += gv; } }
+  return f > 0 ? Math.round((1 - g / f) * 1000) / 1000 : null;
+}
 // (end of bench only: allocates)
 export function benchReport(meta) {
   const passes = {};
@@ -228,6 +234,10 @@ export function benchReport(meta) {
     // headline and what dynres reads. gpuPassSumMs: the sum of the timed passes; the difference is GPU time between
     // passes (barriers, copies, clears outside passes). gpuMs is kept as an alias of gpuFrameMs.
     gpuFrameMs: frame, gpuMs: frame, gpuPassSumMs: G.timestamp ? summarise(3) : null, gpuPassMs: G.timestamp ? passes : null,
+    // the share of the frame interval the GPU sat idle (1 - GPU frame / frame interval, averages): well above 0 the
+    // loop waited on vsync, the GPU had slack and may have clocked down, so pass times are not comparable between
+    // runs (a cheaper pass makes the others slower); bench uncapped (DESIGN 9) where this is not near 0
+    gpuIdleShare: G.timestamp && rec ? idleShare() : null,
     timer: G.timestamp ? 'timestamp-query' : 'none (frame delta only)',
     timerOk: errors.length === 0, timerErrors: errors,
     timerReadbacks: stats.readbacks, timerDropped: stats.dropped, timerInvalidFrames: stats.invalid, timerFrames: stats.gpuFrames,

@@ -58,6 +58,10 @@ export function init(ctx) {
     tcBuf = buffer((2 + TC_TILES) * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST, 'tcost');
     for (let i = 0; i < 3; i++) tcRead[i] = buffer((2 + TC_TILES) * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, 'tcostRead' + i);
   }
+  // trg=<realm ids> (bench experiment, terrain.wgsl TRG): the shade pipeline compiled for those realms only. Without
+  // it TRG is a plain const, so the play build carries no pipeline-overridable constant at all
+  const trgQ = new URLSearchParams(location.search).get('trg');
+  if (!trgQ) tsrc = tsrc.replace(/override TRG\b/, 'const TRG');
   const src = ms ? tsrc : tsrc.replace('texture_multisampled_2d<f32>', 'texture_2d<f32>')
     .replace('texture_depth_multisampled_2d', 'texture_depth_2d').replace('const TNS: i32 = 4;', 'const TNS: i32 = 1;');
   const mod = shader(CLIP + src, 'terrain');
@@ -72,8 +76,6 @@ export function init(ctx) {
     ...[2, 3, 4, 5].map((b) => ({ binding: b, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d-array' } })),
     ...(tcOn ? [{ binding: 6, visibility: vis, buffer: { type: 'storage' } }] : [])] });
   const add = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } };
-  // trg=<realm ids> (bench experiment, terrain.wgsl TRG): the shade pipeline compiled for those realms only
-  const trgQ = new URLSearchParams(location.search).get('trg');
   let trgMask = 0xffffffff;
   if (trgQ) { trgMask = 0; for (const r of trgQ.split(',')) trgMask |= 1 << (+r); trgMask >>>= 0; }
   pShade = pipeline({ label: 'terrain shade', module: mod, vs: 'vsFull', fs: 'fsShade', layouts: [ctx.bgl0, clip.bgl, bglShade],

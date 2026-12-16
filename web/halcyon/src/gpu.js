@@ -112,7 +112,16 @@ export const FO = { time: 0, sun: 4, misc: 8, lv: 12, mc: 12 + 48, row: 12 + 96,
 export const VIEW_FLOATS = 16 * 2 + 4 * 8;
 export const VO = { vp: 0, ivp: 16, cam: 32, size: 36, fwd: 40, ofs: 44, right: 48, up: 52, skew: 56, anc: 60 };
 
-const PRE = wgslPreamble() + COMMON;
+// Bench knobs (URL, default 1 = the current code): compile-time switches that put back one earlier version of a
+// shader change each, picture-identical (swall=0 excepted: the Stone Forest walls of 4763cd4), so one build can A/B
+// them on the reference PC. The compiler drops the branch a const switch never takes.
+//   hashv=0  per-corner lattice hashes (common.wgsl vnoised, hf3Cell; terrain.wgsl cvnRow) instead of shared products
+//   lrow=0   the terrain shade's light rows read before the material instead of before the lighting
+//   swall=0  the Stone Forest code of 4763cd4 (no wall-plane grain path, turf bumps on the walls, unguarded noises)
+const KQ = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+const knob = (k) => (KQ && KQ.get(k) === '0' ? 'false' : 'true');
+const KNOBS = 'const KN_HASHV:bool=' + knob('hashv') + ';const KN_LROW:bool=' + knob('lrow') + ';const KN_SWALL:bool=' + knob('swall') + ';';
+const PRE = KNOBS + wgslPreamble() + COMMON;
 
 export function shader(code, label) {
   const src = PRE + '\n' + code;

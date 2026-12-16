@@ -253,7 +253,15 @@ small SwiftShader run does the per-pixel work of 1080p. `tools/tcost.mjs` report
 pass repeatedly (`reps=`, `tvars=`); `--stage clouds` times the cloud march the same way (`creps=`) over
 `tools/shots/ccost.json` (the bench's transit camera, its Home, Stone and Lumen views and cloudy realm views). SwiftShader runs both sides of every branch, so its pass times measure the code a
 pixel could run, not what it skips: a skipped noise saves time only on a real GPU, and only the work count shows it.
-Calibrate on the reference PC: tshade ms / tshadeWork units over the bench route. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
+Calibrate on the reference PC: tshade ms / tshadeWork units over the bench route.
+Pass times compare only when the GPU has no slack: at a vsync-capped frame rate a GPU that finishes early clocks down,
+and then a pass made cheaper makes the other passes slower (2026-12-16: the cloud march fell 1.1 ms and terrain shade
+rose 0.7 ms; with trg= the shade fell and the untouched cloud pass rose; the opaque pass's p99 doubled with its
+shaders unchanged). So A/B benches run uncapped (Chrome `--disable-gpu-vsync --disable-frame-rate-limit`, the report's
+`gpuIdleShare` near 0) and in one session, alternating builds. Bench knobs put back one earlier version of a shader
+change each, so one build A/Bs them (gpu.js KNOBS; default 1): `hashv=0` per-corner lattice hashes, `lrow=0` the terrain
+light rows read before the material, `swall=0` the Stone Forest code of 2026-12-15 (the only one that changes the
+picture), and `trg=<realm ids>` the shade pipeline built for those realms only (an override constant; a const without it). Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
 
 Headless Chromium flags that work here: `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=swiftshader
 --use-webgpu-adapter=swiftshader --ignore-gpu-blocklist`. SwiftShader is a CPU rasteriser: expect seconds per frame;

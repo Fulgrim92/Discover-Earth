@@ -104,10 +104,15 @@ fn hfFin(h0: u32) -> f32 {
 // hf3 at the 8 corners of cell (x, y, z): (x, y, z), (x+1, y, z), (x, y+1, z), (x+1, y+1, z), then the same at z + 1
 struct H8 { a: vec4f, b: vec4f }
 fn hf3Cell(x: i32, y: i32, z: i32) -> H8 {
+  var o: H8;
+  if (!KN_HASHV) { // bench knob hashv=0 (gpu.js): eight separate hf3 as in 4763cd4
+    o.a = vec4f(hf3(x, y, z), hf3(x + 1, y, z), hf3(x, y + 1, z), hf3(x + 1, y + 1, z));
+    o.b = vec4f(hf3(x, y, z + 1), hf3(x + 1, y, z + 1), hf3(x, y + 1, z + 1), hf3(x + 1, y + 1, z + 1));
+    return o;
+  }
   let x0 = u32(x) * HK1; let x1 = x0 + HK1;
   let y0 = u32(y) * HK2; let y1 = y0 + HK2;
   let z0 = (u32(z) * 0x9e3779b9u + 7u) * HK3; let z1 = z0 + HZ1;
-  var o: H8;
   o.a = vec4f(hfFin(x0 ^ y0 ^ z0), hfFin(x1 ^ y0 ^ z0), hfFin(x0 ^ y1 ^ z0), hfFin(x1 ^ y1 ^ z0));
   o.b = vec4f(hfFin(x0 ^ y0 ^ z1), hfFin(x1 ^ y0 ^ z1), hfFin(x0 ^ y1 ^ z1), hfFin(x1 ^ y1 ^ z1));
   return o;
@@ -156,6 +161,13 @@ fn vnoised(p: vec2f, s: u32) -> vec3f {
   let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  if (!KN_HASHV) { // bench knob hashv=0 (gpu.js): the per-corner hashes of 4763cd4, the same bits
+    let ix = i32(i.x); let iy = i32(i.y);
+    let a = hf(ix, iy, s) * 2.0 - 1.0; let b = hf(ix + 1, iy, s) * 2.0 - 1.0;
+    let c = hf(ix, iy + 1, s) * 2.0 - 1.0; let d = hf(ix + 1, iy + 1, s) * 2.0 - 1.0;
+    let k1 = b - a; let k2 = c - a; let k3 = a - b - c + d;
+    return vec3f(a + k1 * u.x + k2 * u.y + k3 * u.x * u.y, du.x * (k1 + k3 * u.y), du.y * (k2 + k3 * u.x));
+  }
   // hf at the four corners, sharing the products (hfFin: same bits as hf)
   let x0 = u32(i32(i.x)) * HK1; let x1 = x0 + HK1;
   let y0 = u32(i32(i.y)) * HK2; let y1 = y0 + HK2;

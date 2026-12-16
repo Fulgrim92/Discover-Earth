@@ -64,6 +64,25 @@ fn tprof(b: u32) -> bool { return (u32(VW.skew.w) & b) != 0u; }
 // realm paths), a frame that shows only those realms runs faster with the same picture. All bits set in play.
 override TRG: u32 = 0xffffffffu;
 fn trg(w: f32, r: u32) -> f32 { return select(0.0, w, ((TRG >> r) & 1u) != 0u); }
+// the light rows of a pixel's realm blend (S0-S3, S5-S7); camP: the camera's own pure realm (the uniform block's
+// rows). Far ground takes the light of the sky the camera sees (the camera realm's row): a neighbour realm on the
+// horizon is not sunlit under this realm's night sky (no pale sunlit pillars on the Aurora Ice horizon)
+fn lightRows(rw: RWt, camP: bool, dist: f32, s0: ptr<function, vec4f>, s1: ptr<function, vec4f>, s2: ptr<function, vec4f>,
+    s3: ptr<function, vec4f>, s5: ptr<function, vec4f>, s6: ptr<function, vec4f>, s7: ptr<function, vec4f>) {
+  var S0v = FR.row[S0]; var S1v = FR.row[S1]; var S2v = FR.row[S2]; var S3v = FR.row[S3];
+  var S5v = FR.row[S5]; var S6v = FR.row[S6]; var S7v = FR.row[S7];
+  if (!camP) {
+    S0v = bfx(rw, S0); S1v = bfx(rw, S1); S2v = bfx(rw, S2); S3v = bfx(rw, S3);
+    S5v = bfx(rw, S5); S6v = bfx(rw, S6); S7v = bfx(rw, S7);
+  }
+  let fcam = sstep(1500.0, 4000.0, dist);
+  if (fcam > 0.0 && !camP) {
+    S0v = mix(S0v, FR.row[S0], fcam); S1v = mix(S1v, FR.row[S1], fcam); S2v = mix(S2v, FR.row[S2], fcam);
+    S3v = mix(S3v, FR.row[S3], fcam); S5v = mix(S5v, FR.row[S5], fcam); S6v = mix(S6v, FR.row[S6], fcam);
+    S7v = mix(S7v, FR.row[S7], fcam);
+  }
+  *s0 = S0v; *s1 = S1v; *s2 = S2v; *s3 = S3v; *s5 = S5v; *s6 = S6v; *s7 = S7v;
+}
 // band-limit weight for a feature of wavelength lam (m) at pixel footprint fp (m)
 fn bl(lam: f32, fp: f32) -> f32 { return sstep(1.5 * fp, 4.0 * fp, lam); }
 
@@ -78,6 +97,7 @@ fn cfbm2(p: vec2f, s: u32) -> f32 { gCost += 2.0; return fbm(p, 2, s); }
 // cvn(vec2f(x, f32(row)), s) for an integral row: there u.y = 0, so only the two corners of that row count (the same
 // number; half the hashes)
 fn cvnRow(x: f32, row: i32, s: u32) -> f32 {
+  if (!KN_HASHV || !KN_SWALL) { return cvn(vec2f(x, f32(row)), s); } // bench knobs hashv=0, swall=0: as in 4763cd4
   gCost += 0.5;
   let i = floor(x); let f = x - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
@@ -554,6 +574,9 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // a pixel of the camera's own pure realm (main.js FR.mc[9].w) has the camera row's light: read once per frame from
   // the uniform block, key light included (no per-pixel sun and moon trig)
   let camP = rw.id[1] < 0 && f32(rw.id[0]) == FR.mc[9].w;
+  // the realm rows of the light (lightRows): read just before the lighting (bench knob lrow=0: here, as in 4763cd4)
+  var S0v: vec4f; var S1v: vec4f; var S2v: vec4f; var S3v: vec4f; var S5v: vec4f; var S6v: vec4f; var S7v: vec4f;
+  if (!KN_LROW) { lightRows(rw, camP, dist, &S0v, &S1v, &S2v, &S3v, &S5v, &S6v, &S7v); }
   // breakup noise at three scales
   // (nL and nM are baked into the shade layer: 0 noise evaluations here)
   let nL = sd0.z * 2.0 - 1.0;
@@ -623,7 +646,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var gd = vec4f(0.0);
   // a Stone Forest wall (pure Stone, wall weight 1 below) has no ground cover: the 2D turf bumps there only streaked
   // the face down the fall line (the floor colour they also tone is mixed out by the wall)
-  let stoneWall = M4v.z > 0.99 && slope >= 0.75;
+  let stoneWall = KN_SWALL && M4v.z > 0.99 && slope >= 0.75; // (bench knob swall=0: never, as in 4763cd4)
   if (!isOff(OFF_TDETAIL) && !stoneWall) { gd = groundDetail(p.xz, fp); }
   dg += vec3f(gd.y, 0.0, gd.z);
   var rd = vec4f(1.0, 0.0, 0.0, 0.0);
@@ -1060,14 +1083,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let ledgeV = sstep(0.5, 0.3, slope) * onPillar * fineGeo;
     // (the noise only where a crack lip holds it: the same number)
     var lip = 0.0;
-    if (crack > 0.0) { lip = 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, cvn(vec2f(u * 0.12, h * 0.25), 289u)); }
+    if (crack > 0.0 || !KN_SWALL) { lip = 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, cvn(vec2f(u * 0.12, h * 0.25), 289u)); }
     let cling = sstep(0.45, 0.7, ledgeV + lip + 0.25 * nS);
     lime = mix(lime, M0v.rgb * (0.7 + 0.4 * nS), cling * 0.85);
     // ferns in the cracks: tufts along the bedding cracks, hanging a little below them
     let wfe = bl(0.8, fp) * wall;
     if (wfe > 0.0) {
       let fb = 1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25));
-      if (fb > 0.0) { // (only near a bed: the same picture)
+      if (fb > 0.0 || !KN_SWALL) { // (only near a bed: the same picture)
         let fern = fb * sstep(0.15, 0.55, cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
         lime = mix(lime, M0v.rgb * vec3f(0.8, 0.95, 0.6) * (0.7 + 0.5 * nS), fern * wfe * 0.9);
       }
@@ -1082,7 +1105,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let top = sstep(2.5, 0.5, below) * sstep(1.0, 3.0, topH);
     // the vines reach sl <= 20 m down: further below there is no spill whatever the noise (the same picture)
     var spill = 0.0;
-    if (below < 20.0) {
+    if (below < 20.0 || !KN_SWALL) {
       let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, cvn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * cvn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
       spill = sstep(sl, sl * 0.55, below) * sstep(1.0, 3.0, topH);
     }
@@ -1667,20 +1690,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
 
   // the realm rows of the light, read here and not before the material: held through it they were 28 more live
   // registers in the largest stretch of the shader (same values)
-  var S0v = FR.row[S0]; var S1v = FR.row[S1]; var S2v = FR.row[S2]; var S3v = FR.row[S3];
-  var S5v = FR.row[S5]; var S6v = FR.row[S6]; var S7v = FR.row[S7];
-  if (!camP) {
-    S0v = bfx(rw, S0); S1v = bfx(rw, S1); S2v = bfx(rw, S2); S3v = bfx(rw, S3);
-    S5v = bfx(rw, S5); S6v = bfx(rw, S6); S7v = bfx(rw, S7);
-  }
-  // far ground takes the light of the sky the camera sees (the camera realm's row): a neighbour realm on the horizon
-  // is not sunlit under this realm's night sky (no pale sunlit pillars on the Aurora Ice horizon)
-  let fcam = sstep(1500.0, 4000.0, dist);
-  if (fcam > 0.0 && !camP) {
-    S0v = mix(S0v, FR.row[S0], fcam); S1v = mix(S1v, FR.row[S1], fcam); S2v = mix(S2v, FR.row[S2], fcam);
-    S3v = mix(S3v, FR.row[S3], fcam); S5v = mix(S5v, FR.row[S5], fcam); S6v = mix(S6v, FR.row[S6], fcam);
-    S7v = mix(S7v, FR.row[S7], fcam);
-  }
+  if (KN_LROW) { lightRows(rw, camP, dist, &S0v, &S1v, &S2v, &S3v, &S5v, &S6v, &S7v); }
 
   // ---- light ----
   // key light: the sun or the moon (common.wgsl keyLight; they set and rise across a Drift)

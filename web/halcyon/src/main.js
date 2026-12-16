@@ -897,6 +897,8 @@ async function finishBench() {
     inflight: MAX_INFLIGHT, present: !OFFSCREEN, bakes: bakeReport(), cloudSteps: clouds.stepReport(),
     route: 'Home Fjords rings, boost transit, Stone Forest rings, Lumen Deep rings, FPV (fixed dt 1/' + P.fps + ')',
     segNames: R.player.segNames, realmNames: REALM_NAMES,
+    // the page's query (bench knobs hashv, lrow, swall, trg: gpu.js, fx/terrain.js), so a saved report says what ran
+    query: location.search,
   });
   H.bench = r;
   console.log('HALCYON_BENCH ' + JSON.stringify(r));
