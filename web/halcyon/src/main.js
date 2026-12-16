@@ -1115,7 +1115,7 @@ async function stagedFrame() {
   await log('clouds', (enc) => clouds.draw(ctx, enc, v));
   // creps=<n>: the cloud march alone n times (median and minimum as 'clouds march'; tools/tcost.mjs --stage clouds)
   const creps = num('creps', 0) | 0;
-  if (creps > 0) { const tc = []; for (let r = 0; r < creps; r++) tc.push(await once((enc) => clouds.march(ctx, enc, v))); keep('clouds march', tc); }
+  if (creps > 0) { const tc = []; for (let r = 0; r < creps; r++) tc.push(await once((enc) => clouds.draw(ctx, enc, v, 1))); keep('clouds march', tc); }
   await log('composite', (enc) => composite.draw(ctx, enc, v));
   await log('particles', (enc) => particles.draw(ctx, enc, v));
   await log('fx', (enc) => rings.pass(ctx, enc, v, drone.drawFx));

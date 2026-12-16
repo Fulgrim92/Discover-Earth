@@ -220,10 +220,11 @@ function rect(k, x0, z0, w, h, step, ox, oz) {
 // the window texture holds nothing valid any more (rebuilt targets do not touch it; kept for symmetry with atmo)
 export function invalidate() { WO[3] = 0; }
 
-// returns 1 when this view also baked the weather window (timer slot TS_WEATHER)
-export function draw(ctx, enc, view) {
+// returns 1 when this view also baked the weather window (timer slot TS_WEATHER); marchOnly: the march alone (staged
+// shots time it repeatedly: main.js creps=)
+export function draw(ctx, enc, view, marchOnly) {
   let wx = 0;
-  if (view === ctx.views[0]) {
+  if (view === ctx.views[0] && !marchOnly) {
     prepare(view);
     G.queue.writeBuffer(wrBuf, 0, WR);
     const c = enc.beginComputePass(wxDesc);
@@ -248,11 +249,6 @@ export function draw(ctx, enc, view) {
     c.setPipeline(pOcc); c.setBindGroup(1, bgOcc); c.dispatchWorkgroups(WN / 8, WN / 8);
     c.end();
   }
-  march(ctx, enc, view);
-  return wx;
-}
-// the march alone (draw runs it after the weather pass; staged shots time it on its own: main.js creps=)
-export function march(ctx, enc, view) {
   const counting = CU[28] > 0 && view === ctx.views[0];
   if (counting) enc.clearBuffer(stBuf);
   const p = enc.beginRenderPass(marchDesc);
@@ -260,6 +256,7 @@ export function march(ctx, enc, view) {
   p.setBindGroup(0, view.bg0); p.setBindGroup(1, clip.bg); p.setBindGroup(2, bgMarch);
   p.draw(3); p.end();
   if (counting && !stBusy && (++stFrame & 3) === 0) { enc.copyBufferToBuffer(stBuf, 0, stRead, 0, NST * 4); stBusy = true; pendingRead = 1; }
+  return wx;
 }
 
 // after the frame's submit (main.js): map the copy made this frame; instrumentation only (it allocates)
