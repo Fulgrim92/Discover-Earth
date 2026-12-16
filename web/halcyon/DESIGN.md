@@ -258,10 +258,24 @@ Pass times compare only when the GPU has no slack: at a vsync-capped frame rate 
 and then a pass made cheaper makes the other passes slower (2026-12-16: the cloud march fell 1.1 ms and terrain shade
 rose 0.7 ms; with trg= the shade fell and the untouched cloud pass rose; the opaque pass's p99 doubled with its
 shaders unchanged). So A/B benches run uncapped (Chrome `--disable-gpu-vsync --disable-frame-rate-limit`, the report's
-`gpuIdleShare` near 0) and in one session, alternating builds. Bench knobs put back one earlier version of a shader
+`gpuIdleShare` near 0) and in one session, alternating builds. Uncapped, the timer's maps landed hundreds of frames
+late (first PC run, 2026-12-16: 22 of 268 chunks read, the rest dropped, and the frames that came back were tagged
+with the frame number and pass list of the ring slot's newest user, so `gpuFrameMs` spanned stale queries: 400 ms
+averages); perf.js now copies a chunk's slot tables with its timestamps, keeps 32 readback buffers in a ring, drops a
+frame whose first begin is before the previous frame's (`timerOrder`) and flushes the last, unfinished chunk at the
+end. The report says how much came back (`timerCoverage`, also per segment), how late (`timerLag`, frames), and the
+wall clock: `wallFrameMs` (frame 1's submit until the GPU finished the last frame, per frame) and `drainMs` (how long
+the queue took to empty after the last submit). Where `drainMs` is more than a few frames the loop ran ahead of the
+GPU and `frameMs` reads low: trust `wallFrameMs`, or bench with `inflight=3` (a presenting bench caps the queue
+only when asked). The on-screen summary lists frame delta, GPU frame, clouds and terrain shade per segment. Bench knobs put back one earlier version of a shader
 change each, so one build A/Bs them (gpu.js KNOBS; default 1): `hashv=0` per-corner lattice hashes, `lrow=0` the terrain
 light rows read before the material, `swall=0` the Stone Forest code of 2026-12-15 (the only one that changes the
-picture), and `trg=<realm ids>` the shade pipeline built for those realms only (an override constant; a const without it). Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
+picture), and `trg=<realm ids>` the shade pipeline built for those realms only (an override constant; a const without it).
+`hashv` stays 1: through HLSL (naga's, standing in for Tint's) and DXC -O3, hashv=0 and 1 give the same integer
+multiplies in the cloud march and the terrain shade (DXC folds (x + 1) K into x K + K either way, as ACO does); they
+differ only in what DXC chooses to inline (local arrays: clouds 37 with hashv=1, 29 with 0; terrain shade 132 and 144),
+so the knob moves the D3D12 code about without a reason to be faster on either side. Settle it on the PC with the
+fixed timer before changing the default. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
 
 Headless Chromium flags that work here: `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=swiftshader
 --use-webgpu-adapter=swiftshader --ignore-gpu-blocklist`. SwiftShader is a CPU rasteriser: expect seconds per frame;

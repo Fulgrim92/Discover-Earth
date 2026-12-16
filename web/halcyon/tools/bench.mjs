@@ -74,11 +74,16 @@ else {
   if (!(r.frames > 0)) fail.push('no frames recorded');
   if (!statOk(r.frameMs)) fail.push('frameMs malformed');
   if (!statOk(r.cpuMs)) fail.push('cpuMs malformed');
+  for (const k in r.segments || {}) if (!statOk(r.segments[k].frameMs)) fail.push('segment ' + k + ': frameMs malformed');
   if (r.timer) {
     if (!statOk(r.gpuFrameMs)) fail.push('gpuFrameMs malformed');
     if (!r.timerOk) fail.push('GPU timer: ' + (r.timerErrors || ['timerOk false']).join('; '));
     for (const p of ['opaque', 'tshade', 'composite', 'fx', 'bloom', 'final', 'atmo']) if (!r.gpuPassMs || !statOk(r.gpuPassMs[p])) fail.push('no GPU timings for pass ' + p);
     if (!(r.timerReadbacks > 0)) fail.push('timer never read back');
+    // every frame's GPU time comes back (the end-of-bench flush reads the last, unfinished chunk), and a sane timer
+    // never has the GPU busier than the frame interval
+    if (!(r.timerCoverage >= 0.9)) fail.push('GPU timer coverage ' + r.timerCoverage + ' (< 0.9)');
+    if (!(r.gpuIdleShare > -0.1)) fail.push('gpuIdleShare ' + r.gpuIdleShare + ': GPU frame longer than the frame interval');
   }
   await writeFile(path.join(outDir, 'bench.json'), JSON.stringify(r, null, 2) + '\n');
   console.log(JSON.stringify(r, null, 2));

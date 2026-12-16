@@ -16,7 +16,9 @@ struct CUp { front: vec4f, refl: vec4f }
 // 3x3 low-res neighbourhood: a smooth Gaussian (it also averages out the march's ray and step jitter) times a depth
 // weight that only rejects taps across a real silhouette (a jump in depth), not along smoothly receding ground or
 // water, where the old per-texel weight degenerated to nearest-neighbour blocks
-fn cloudUp(pix: vec2f, dist: f32) -> CUp {
+// wantR: the pixel is water (the fragment entry's water test), the only place the mirrored clouds are read; elsewhere
+// their nine loads are skipped (the same picture)
+fn cloudUp(pix: vec2f, dist: f32, wantR: bool) -> CUp {
   let hs = vec2i(textureDimensions(cloudT));
   let S = max(round(VW.size.x / f32(hs.x)), 1.0); // 2 (half res), 4 (quarter, quality=low) or 3 (VR)
   let ic = vec2i(floor(pix / S));
@@ -37,7 +39,9 @@ fn cloudUp(pix: vec2f, dist: f32) -> CUp {
     // rows differs a lot, and the depth weight made the reflection nearest-neighbour blocky (Aurora Ice); only a
     // jump to land or sky rejects a tap here
     let wrf = wb * (1.0 - sstep(0.7, 3.0, rel)); wbs += wb;
-    let cf = textureLoad(cloudT, q, 0); let cr = textureLoad(cloudR, q, 0);
+    let cf = textureLoad(cloudT, q, 0);
+    var cr = vec4f(0.0);
+    if (wantR) { cr = textureLoad(cloudR, q, 0); }
     o.front += cf * w; o.refl += cr * wrf; ws += w; wr += wrf;
     if (rel < best) { best = rel; nf = cf; nr = cr; }
   }
@@ -228,20 +232,23 @@ struct VO { @builtin(position) pos: vec4f }
   let pix = 2.0 * VW.fwd.w * VW.size.w;
   let jit = ign(in.pos.xy);
   var dist = textureLoad(distT, px, 0).x;
-  var cu = cloudUp(in.pos.xy, dist);
+  let dist0 = dist;
+  let isSky = dist > 50000.0;
+  if (isSky) { dist = 1e9; }
+  // water plane at sea level
+  let waterOn = ro.y > 0.0 && d.y < 0.0 && (VW.cam.w == 0.0 || VW.cam.w >= 5.0) && !isOff(OFF_WATER);
+  let tw = ro.y / -d.y;
+  // r16float distance is quantised (0.5 m at 1 km): allow for it, or 4 cm of water flickers in and out
+  let isWater = waterOn && tw < dist + max(0.6, dist * 0.0015);
+  var cu = cloudUp(in.pos.xy, dist0, isWater);
   if (VW.cam.w == 9.0) { cu.front = vec4f(0.0); cu.refl = vec4f(0.0); } // dbg=9: no clouds
   gRC = cu.refl;
   gJit = ign(in.pos.xy + vec2f(31.0, 17.0));
-  let isSky = dist > 50000.0;
-  if (isSky) { dist = 1e9; }
   var col = textureLoad(sceneT, px, 0).rgb;
 
   var tEnd = dist;
-  // water plane at sea level
-  if (ro.y > 0.0 && d.y < 0.0 && (VW.cam.w == 0.0 || VW.cam.w >= 5.0) && !isOff(OFF_WATER)) {
-    let tw = ro.y / -d.y;
-    // r16float distance is quantised (0.5 m at 1 km): allow for it, or 4 cm of water flickers in and out
-    if (tw < dist + max(0.6, dist * 0.0015)) {
+  if (waterOn) {
+    if (isWater) {
       tEnd = tw;
       let P = ro + d * tw;
       let rw = realmWeightsMap(P.xz);

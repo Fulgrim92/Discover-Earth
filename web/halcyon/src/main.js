@@ -11,7 +11,8 @@
 //                    with script=<name> the page exposes __halcyon.capture(t) for tools/play.mjs
 //   free=1           debug free-fly camera without the sim (WASD, arrows, E/Q up/down, Shift fast)
 //   present=0        render the final pass offscreen (headless runs of the real loop: alloc, bench)
-//                    with at most inflight=<n> (2) frames queued on the GPU; inflight=0: no cap
+//                    with at most inflight=<n> (2) frames queued on the GPU; inflight=0: no cap (bench=1 with present:
+//                    inflight=<n> caps the queue as well, default 0)
 //   alloc=1          zero-allocation gate hooks (tools/alloc.mjs): warm=<frames>, frames=<frames>
 //   dynres=0|1, target=<gpu ms>, hdr=1, stereo=1, scale=<fixed internal scale>, quality=low|high, hud=0, audio=1
 //   overlay=0        no start overlay (title, controls): flying starts at once, audio on the first gesture. hud=0
@@ -137,7 +138,10 @@ const OFFSCREEN = P.shot || !P.present || P.grab > 0;
 // Offscreen (present=0) there is no swap chain to hold the CPU back, so a slow GPU (SwiftShader) falls further and
 // further behind: frame times would measure rAF, not rendering, and readbacks would wait behind an ever longer
 // queue. Cap the frames in flight (default 2; inflight=0 turns the cap off, as the alloc gate does).
-const MAX_INFLIGHT = OFFSCREEN && !P.shot ? num('inflight', 2) : 0;
+// A presenting bench (bench=1) takes inflight=<n> too (default 0, no cap beyond the swap chain's): uncapped on the
+// reference PC (vsync and the frame-rate limit off) the timer's maps landed hundreds of frames late, so the report's
+// timerLag and drainMs say whether the loop ran ahead of the GPU; inflight=3 bounds that queue.
+const MAX_INFLIGHT = OFFSCREEN && !P.shot ? num('inflight', 2) : P.bench ? num('inflight', 0) : 0;
 const FL = { n: 0, done: () => { FL.n--; } };
 const USE_SIM = !P.free && (STATIC ? P.sim > 0 || P.xrmock > 0 : true);
 const FIXED_DT = SCRIPTED ? 1 / P.fps : 0;
@@ -869,6 +873,8 @@ async function xrShot() {
 
 // ---------- ?bench=1 ----------
 const B = { start: -1, end: -1 };
+// wall clock (bench only): [after frame 1 was submitted, after the last frame was submitted]
+const BT = new Float64Array(2);
 function benchFrame() {
   const frameMs = CLK[C_FRAME_MS];
   if (B.start < 0) {
@@ -882,12 +888,27 @@ function benchFrame() {
   const T = perf.TAG_IN;
   T[0] = frameNo - 1; T[1] = R.player.S[1]; T[2] = W_NEAR[2]; T[3] = cam[0]; T[4] = cam[1]; T[5] = cam[2]; T[6] = internalScale();
   perf.recordTag();
+  if (frameNo === B.start + 2) BT[0] = performance.now();
+  if (frameNo >= B.end) BT[1] = performance.now();
   if (frameNo >= B.end) { running = false; finishBench().catch((e) => { H.error = "bench: " + (e && e.stack || e); H.benchState = "error"; }); }
 }
 async function finishBench() {
   // let the last timer readbacks land
   // (bounded: headless SwiftShader does not always settle onSubmittedWorkDone once the frame loop has stopped)
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // wall-clock throughput: from frame 1's submit until the GPU has finished the last frame, per frame (the CPU's
+  // frame delta when the CPU is the slower side). Unlike the
+  // frame delta it counts frames the CPU queued ahead of the GPU (drainMs: how long the queue took to empty after
+  // the last submit; more than a few frames means the loop ran ahead and frameMs reads low)
+  // (the timer's flush lands when the last frame is done; without a timer the queue's own promise says so, which
+  // headless SwiftShader does not always settle once the loop has stopped: hence the time limit)
+  let drained = false;
+  const fl = perf.flushTimer(frameNo - 1) || G.queue.onSubmittedWorkDone();
+  await Promise.race([fl.then(() => { drained = true; }), sleep(5000 + 4 * CLK[C_FRAME_MS])]); // (SwiftShader: seconds per frame)
+  const tDrain = performance.now();
+  const nWall = B.end - B.start - 2;
+  const wall = drained && BT[0] > 0 && nWall > 0 ? { wallFrameMs: Math.round(((tDrain - BT[0]) / nWall) * 1000) / 1000, drainMs: Math.round((tDrain - BT[1]) * 10) / 10 }
+    : { wallFrameMs: null, drainMs: null };
   for (let i = 0; i < 3; i++) { await Promise.race([G.queue.onSubmittedWorkDone(), sleep(400)]); await sleep(50); }
   const r = perf.benchReport({
     script: R.player.name, w: canvas.width, h: canvas.height, internal: [tg.w, tg.h], scale: internalScale(),
@@ -899,6 +920,7 @@ async function finishBench() {
     segNames: R.player.segNames, realmNames: REALM_NAMES,
     // the page's query (bench knobs hashv, lrow, swall, trg: gpu.js, fx/terrain.js), so a saved report says what ran
     query: location.search,
+    ...wall,
   });
   H.bench = r;
   console.log('HALCYON_BENCH ' + JSON.stringify(r));

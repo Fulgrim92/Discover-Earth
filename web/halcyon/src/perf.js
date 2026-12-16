@@ -2,26 +2,40 @@
 // ?bench=1, and the dynamic-resolution controller.
 //
 // Timer: every frame writes begin/end timestamps of each timed pass (gpu.js TS_*) into a ring of TS_SLOTS frame
-// slots and resolves its slot into one resolve buffer. Every READ_EVERY frames the finished half of the ring is
-// copied into one of two preallocated readback buffers and mapped. mapAsync()/then() return promises and
-// getMappedRange() returns a fresh ArrayBuffer: those are platform allocations we cannot avoid, so they happen once
-// per READ_EVERY frames (about 4 times a second at 60 Hz), never per frame. Without timestamp-query the frame
-// delta drives the controller instead.
+// slots and resolves its slot into one resolve buffer. Every READ_EVERY frames the finished half of the ring (a
+// chunk) is copied into a free one of READ_BUFS preallocated readback buffers and mapped, together with a copy of
+// what the CPU knows about those frames (frame number, views, which passes ran): the map can land hundreds of frames
+// later (uncapped on the reference PC it did), long after the ring slots were reused, so the slot tables are read
+// from the copy, never from the live ring. When every readback buffer is still waiting, the chunk is dropped
+// (counted); the chunks that are read are spread over the run, because a buffer is taken again as soon as it lands.
+// mapAsync()/then() return promises and getMappedRange() returns a fresh ArrayBuffer: those are platform allocations
+// we cannot avoid, so they happen once per READ_EVERY frames (about 4 times a second at 60 Hz), never per frame.
+// Without timestamp-query the frame delta drives the controller instead.
+// A frame's timings are kept only if every pass that ran has end >= begin, the frame span (first begin -> last end)
+// covers the sum of its passes, and its first begin is not more than 1 ms before the previous frame's (the GPU starts
+// frames in order: an earlier begin is a stale query); else the frame counts as invalid and its times are dropped.
 import { G, TS, TS_N, TS_SLOTS, TS_PER_FRAME, TS_PASSES, TS_ONCE } from './gpu.js';
 import { dyn } from './dynres.js';
 
 export const READ_EVERY = TS_SLOTS / 2;
+export const READ_BUFS = 32;                // readback ring: READ_BUFS x READ_EVERY frames may wait on their maps
 const HALF_Q = READ_EVERY * TS_PER_FRAME;   // queries per half ring
 const HALF_BYTES = HALF_Q * 8;
 
 const P = {
-  resolve: null, read: [null, null], state: new Uint8Array(2), // 0 idle, 1 copy queued, 2 mapping
-  onMapped: [null, null], half: new Int32Array(2), // which ring half each readback buffer holds
+  resolve: null, read: [], state: new Uint8Array(READ_BUFS), // 0 idle, 1 copy queued, 2 mapping
+  seq: new Int32Array(READ_BUFS + 1), next: 0, nextSeq: 0, doneSeq: -1, lastFb: new Float64Array(1), frameNow: 0,
   frameOfSlot: new Int32Array(TS_SLOTS), views: new Uint8Array(TS_SLOTS), ran: new Uint8Array(TS_SLOTS * TS_N),
+  // the slot tables of each readback buffer's chunk, copied when its copy is queued
+  // (one more entry, READ_BUFS: the end-of-bench flush, flushTimer)
+  cFrame: new Int32Array((READ_BUFS + 1) * READ_EVERY), cViews: new Uint8Array((READ_BUFS + 1) * READ_EVERY),
+  cRan: new Uint8Array((READ_BUFS + 1) * READ_EVERY * TS_N),
 };
 // latest per-frame GPU timings (ms): pass i of the most recent complete frame, plus totals
 export const gpuMs = new Float64Array(TS_N + 2);  // [passes..., sum of passes, whole frame (first pass begin -> last pass end)]
-export const stats = { gpuFrames: 0, lastGpuFrame: -1, readbacks: 0, dropped: 0, invalid: 0, lastBad: new Float64Array(3) };
+// lag*: frames between the last frame of a chunk and the frame the CPU was on when its map landed
+export const stats = { gpuFrames: 0, lastGpuFrame: -1, readbacks: 0, dropped: 0, invalid: 0, order: 0, lastBad: new Float64Array(3),
+  lagSum: 0, lagMax: 0, mapFail: 0 };
 
 // bench recording: per frame [cpu frame delta ms, cpu work ms, gpu frame ms, gpu sum of passes ms, gpu pass ms x TS_N]
 export const REC_W = 4 + TS_N;
@@ -36,21 +50,18 @@ export function initTimer() {
   if (!G.timestamp) return;
   const U = GPUBufferUsage;
   P.resolve = G.device.createBuffer({ size: TS_SLOTS * TS_PER_FRAME * 8, usage: U.QUERY_RESOLVE | U.COPY_SRC, label: 'tsResolve' });
-  for (let h = 0; h < 2; h++) {
-    P.read[h] = G.device.createBuffer({ size: HALF_BYTES, usage: U.MAP_READ | U.COPY_DST, label: 'tsRead' + h });
-    // named wrappers (not arrows): when V8 inlines onMapped into its caller, the readback's platform ArrayBuffer is
-    // attributed to the caller, and tools/alloc.mjs keys sites by function name (onMapped0/1 -> onMapped)
-    P.onMapped[h] = h === 0 ? onMapped0 : onMapped1;
-  }
+  for (let h = 0; h < READ_BUFS; h++) P.read[h] = G.device.createBuffer({ size: HALF_BYTES, usage: U.MAP_READ | U.COPY_DST, label: 'tsRead' + h });
 }
-function onMapped0() { onMapped(0); }
-function onMapped1() { onMapped(1); }
+// one named callback for every map (not an arrow): when V8 inlines onMapped into its caller, the readback's platform
+// ArrayBuffer is attributed to the caller, and tools/alloc.mjs keys sites by function name (onMapped0 -> onMapped).
+// It reads every buffer whose map has landed, oldest chunk first.
+function onMapped0() { onMapped(); }
 
 // call once per frame before encoding: which passes will run, and in how many views
 export function frameBegin(frameNo, nViews) {
   const slot = frameNo % TS_SLOTS;
   if (GD.on) guardBegin();
-  P.frameOfSlot[slot] = frameNo; P.views[slot] = nViews;
+  P.frameOfSlot[slot] = frameNo; P.views[slot] = nViews; P.frameNow = frameNo;
   for (let i = 0; i < TS_N; i++) P.ran[slot * TS_N + i] = 0;
   return slot;
 }
@@ -63,33 +74,76 @@ export function frameEnd(enc, slot) {
   enc.resolveQuerySet(TS.set, slot * TS_PER_FRAME, TS_PER_FRAME, P.resolve, slot * TS_PER_FRAME * 8);
   if ((slot + 1) % READ_EVERY !== 0) return;
   const half = slot < READ_EVERY ? 0 : 1;
-  // ping-pong between the two readback buffers; if both are busy (GPU far behind), drop this half
+  // the next idle readback buffer of the ring; if all are waiting on their maps, drop this chunk
   let h = -1;
-  if (P.state[0] === 0) h = 0; else if (P.state[1] === 0) h = 1;
-  if (h < 0) { stats.dropped++; return; }
+  for (let k = 0; k < READ_BUFS; k++) { const j = (P.next + k) % READ_BUFS; if (P.state[j] === 0) { h = j; break; } }
+  if (h < 0) { stats.dropped++; P.nextSeq++; return; }
+  P.next = (h + 1) % READ_BUFS;
   enc.copyBufferToBuffer(P.resolve, half * HALF_BYTES, P.read[h], 0, HALF_BYTES);
-  P.state[h] = 1; P.half[h] = half;
+  snapChunk(h, half, READ_EVERY);
+  P.state[h] = 1; P.seq[h] = P.nextSeq++;
+}
+// copy the slot tables of ring half `half` for readback buffer h; frames from n on are not part of the chunk
+function snapChunk(h, half, n) {
+  const s0 = half * READ_EVERY, c0 = h * READ_EVERY;
+  for (let k = 0; k < READ_EVERY; k++) {
+    P.cFrame[c0 + k] = k < n ? P.frameOfSlot[s0 + k] : -1; P.cViews[c0 + k] = P.views[s0 + k];
+    for (let i = 0; i < TS_N; i++) P.cRan[(c0 + k) * TS_N + i] = P.ran[(s0 + k) * TS_N + i];
+  }
+}
+// end of a bench (allocates): read back the frames of the last, unfinished chunk too. Resolves once they are read,
+// which is also when the GPU has finished the last frame (main.js: the bench's wall clock); null without a timer
+export function flushTimer(lastFrame) {
+  if (!P.resolve) return null;
+  const slot = lastFrame % TS_SLOTS, n = (slot % READ_EVERY) + 1;
+  if (n === READ_EVERY) return G.queue.onSubmittedWorkDone(); // that chunk was copied by frameEnd
+  const half = slot < READ_EVERY ? 0 : 1, h = READ_BUFS;
+  const buf = G.device.createBuffer({ size: HALF_BYTES, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, label: 'tsFlush' });
+  const enc = G.device.createCommandEncoder();
+  enc.copyBufferToBuffer(P.resolve, half * HALF_BYTES, buf, 0, HALF_BYTES);
+  G.queue.submit([enc.finish()]);
+  snapChunk(h, half, n);
+  P.seq[h] = P.nextSeq++;
+  return buf.mapAsync(GPUMapMode.READ).then(() => {
+    // the ring's maps of earlier chunks first (they were queued before this one)
+    onMapped();
+    readChunk(h, new Uint32Array(buf.getMappedRange(0, HALF_BYTES)), buf);
+  });
 }
 // after submit: start the maps that were queued this frame (platform allocation: one promise chain per map)
 export function afterSubmit() {
-  for (let h = 0; h < 2; h++) {
+  for (let h = 0; h < READ_BUFS; h++) {
     if (P.state[h] !== 1) continue;
     P.state[h] = 2;
-    P.read[h].mapAsync(GPUMapMode.READ).then(P.onMapped[h], P.onMapped[h]);
+    P.read[h].mapAsync(GPUMapMode.READ).then(onMapped0, onMapped0);
   }
 }
 
-function onMapped(h) {
-  const buf = P.read[h];
-  if (buf.mapState !== 'mapped') { P.state[h] = 0; return; }
-  const q = new Uint32Array(buf.getMappedRange(0, HALF_BYTES)); // platform: new ArrayBuffer + view per map
-  const s0 = P.half[h] * READ_EVERY;
+function onMapped() {
+  // every buffer whose map has landed (or failed), oldest chunk first
+  for (;;) {
+    let h = -1;
+    for (let j = 0; j < READ_BUFS; j++) {
+      if (P.state[j] !== 2 || P.read[j].mapState === 'pending') continue;
+      if (h < 0 || P.seq[j] < P.seq[h]) h = j;
+    }
+    if (h < 0) return;
+    if (P.read[h].mapState !== 'mapped') { P.state[h] = 0; stats.mapFail++; continue; }
+    readChunk(h, new Uint32Array(P.read[h].getMappedRange(0, HALF_BYTES))); // platform: new ArrayBuffer + view per map
+  }
+}
+// (no allocation of its own: the mapped range comes from onMapped)
+function readChunk(h, q, flushBuf) {
+  const c0 = h * READ_EVERY;
+  // the previous frame's first begin, for the order check (only across chunks that follow each other)
+  let prevFb = P.seq[h] === P.doneSeq + 1 ? P.lastFb[0] : 0;
   for (let k = 0; k < READ_EVERY; k++) {
-    const slot = s0 + k, nv = P.views[slot];
+    const c = c0 + k, nv = P.cViews[c];
+    if (P.cFrame[c] < 0) continue; // (past the end of a flushed chunk)
     let total = 0, ok = 1, fb = Infinity, fe = -Infinity;
     for (let i = 0; i < TS_N; i++) {
       let ms = 0;
-      if (P.ran[slot * TS_N + i]) {
+      if (P.cRan[c * TS_N + i]) {
         const nvi = (TS_ONCE >> i) & 1 ? 1 : nv; // once-per-frame passes live in view 0's block
         for (let v = 0; v < nvi; v++) {
           const o = (k * TS_PER_FRAME + v * TS_N * 2 + i * 2) * 2;
@@ -106,8 +160,11 @@ function onMapped(h) {
     const fms = (fe - fb) * 1e-6;
     if (fms >= total * 0.999 && fms < 60000) gpuMs[TS_N + 1] = fms;
     else { ok = 0; stats.lastBad[0] = TS_N; stats.lastBad[1] = fb; stats.lastBad[2] = fe; }
+    // (1 ms of slack: passes of neighbouring frames may overlap)
+    if (ok && fb < prevFb - 1e6) { ok = 0; stats.order++; stats.lastBad[0] = TS_N + 1; stats.lastBad[1] = prevFb; stats.lastBad[2] = fb; }
     if (!ok) { stats.invalid++; continue; }
-    const f = P.frameOfSlot[slot];
+    prevFb = fb;
+    const f = P.cFrame[c];
     if (f > stats.lastGpuFrame) stats.lastGpuFrame = f;
     stats.gpuFrames++;
     dyn.sample(fms, f);
@@ -120,7 +177,11 @@ function onMapped(h) {
       }
     }
   }
-  buf.unmap();
+  P.lastFb[0] = prevFb; P.doneSeq = P.seq[h];
+  if (flushBuf) { flushBuf.unmap(); flushBuf.destroy(); return; }
+  const lag = P.frameNow - P.cFrame[c0 + READ_EVERY - 1];
+  stats.lagSum += lag; if (lag > stats.lagMax) stats.lagMax = lag;
+  P.read[h].unmap();
   P.state[h] = 0;
   stats.readbacks++;
 }
@@ -203,6 +264,7 @@ export function benchReport(meta) {
     const tc = costStats(keep);
     if (tc) g.tshadeWork = tc;
     for (let r = 0; r < recN; r++) if (keep(r)) g.frames++;
+    if (G.timestamp) g.timerCoverage = g.frames ? Math.round(((g.gpuFrameMs ? g.gpuFrameMs.n : 0) / g.frames) * 1000) / 1000 : 0;
     if (G.timestamp) for (let i = 0; i < TS_N; i++) { const s = summarise(4 + i, keep); if (s && s.max > 0) g.passes[TS_PASSES[i]] = s; }
     out[label] = g;
   };
@@ -241,7 +303,14 @@ export function benchReport(meta) {
     timer: G.timestamp ? 'timestamp-query' : 'none (frame delta only)',
     timerOk: errors.length === 0, timerErrors: errors,
     timerReadbacks: stats.readbacks, timerDropped: stats.dropped, timerInvalidFrames: stats.invalid, timerFrames: stats.gpuFrames,
-    timerLastBad: stats.invalid ? { pass: stats.lastBad[0] < TS_N ? TS_PASSES[stats.lastBad[0]] : 'frame', begin: stats.lastBad[1], end: stats.lastBad[2] } : null,
+    // the share of the recorded frames with GPU timings (here and per segment); the chunks of READ_EVERY frames
+    // dropped because all READ_BUFS readback buffers were still waiting; timerOrder: frames dropped because a begin
+    // came before the previous frame's (a stale query); timerLag: frames the CPU had moved on when a map landed
+    // (avg, max): far above READ_EVERY the CPU runs well ahead of the GPU (see wallFrameMs)
+    timerCoverage: G.timestamp && rec ? Math.round((coverN() / Math.max(1, recN)) * 1000) / 1000 : null,
+    timerOrder: stats.order, timerMapFail: stats.mapFail, timerBuffers: READ_BUFS, timerChunk: READ_EVERY,
+    timerLag: stats.readbacks ? { avg: Math.round(stats.lagSum / stats.readbacks), max: stats.lagMax } : null,
+    timerLastBad: stats.invalid ? { pass: stats.lastBad[0] < TS_N ? TS_PASSES[stats.lastBad[0]] : stats.lastBad[0] === TS_N ? 'frame' : 'order (prev begin, begin)', begin: stats.lastBad[1], end: stats.lastBad[2] } : null,
     dynres: { enabled: dyn.enabled, target: dyn.target, finalScale: dyn.scale, changes: dyn.changes, minScale: dyn.minSeen, meanScale: dyn.meanScale(), unpaidStepsUndone: dyn.unpaid },
     // everything after frame 0 (which bakes every clip level and the realm map at once: a load, not a hitch)
     afterFirst: { gpuFrameMs: G.timestamp ? summarise(2, (r) => r > 0) : null, frameMs: summarise(0, (r) => r > 0) },
@@ -290,6 +359,7 @@ export function guardInstall() {
   E.beginRenderPass = function (d) { guardPass(d); return rp.call(this, d); };
   E.beginComputePass = function (d) { guardPass(d); return cp.call(this, d); };
 }
+function coverN() { let n = 0; for (let r = 0; r < recN; r++) if (rec[r * REC_W + 2] === rec[r * REC_W + 2]) n++; return n; }
 function timerErrors() { const a = []; for (const [m, n] of GD.errors) a.push(m + ' (' + n + ' frames)'); return a; }
 
 // ------------------------------------------------------------------------------------------------ dynamic resolution

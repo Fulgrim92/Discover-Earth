@@ -119,6 +119,18 @@ export function benchPanel(r) {
     for (const k in r.gpuPassMs) lines.push(row('  ' + k, r.gpuPassMs[k]));
     for (const e of r.timerErrors || []) lines.push('TIMER ERROR: ' + e);
   } else lines.push('gpu: no timestamp-query on this device (frame delta only)');
+  if (r.wallFrameMs != null) lines.push('wall ms/frame ' + r.wallFrameMs.toFixed(3) + '  (queue drained ' + r.drainMs + ' ms after the last submit)');
+  if (r.timerCoverage != null) lines.push('gpu timer: ' + Math.round(r.timerCoverage * 100) + ' % of frames, ' + r.timerDropped + ' chunks dropped, ' +
+    r.timerInvalidFrames + ' frames invalid, map lag ' + (r.timerLag ? r.timerLag.avg + '/' + r.timerLag.max : '-') + ' frames');
+  // per route segment: frame delta and GPU frame (avg / p99), the two big passes and the timer's coverage
+  const f2 = (s, k) => (s ? s[k].toFixed(2) : '-').padStart(7);
+  const segs = r.segments || {};
+  if (Object.keys(segs).length) lines.push('', 'segment'.padEnd(24) + '  frame avg/p99' + '    gpu avg/p99' + '  clouds tshade  cov');
+  for (const k in segs) {
+    const g = segs[k], p = g.passes || {};
+    lines.push(k.slice(0, 24).padEnd(24) + f2(g.frameMs, 'avg') + f2(g.frameMs, 'p99') + f2(g.gpuFrameMs, 'avg') + f2(g.gpuFrameMs, 'p99') +
+      f2(p.clouds, 'avg') + f2(p.tshade, 'avg') + (g.timerCoverage != null ? (Math.round(g.timerCoverage * 100) + '%').padStart(5) : ''));
+  }
   lines.push('', 'JSON: window.__halcyon.bench (also printed to the console)');
   o.style.whiteSpace = 'pre'; o.style.fontFamily = 'ui-monospace,Menlo,Consolas,monospace';
   o.textContent = lines.filter((x) => x !== '').join('\n');
