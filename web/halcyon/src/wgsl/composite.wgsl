@@ -59,7 +59,9 @@ fn cloudUp(pix: vec2f, dist: f32, wantR: bool) -> CUp {
       let an = a0 + f32(k) * 1.0472;
       r2 += textureSampleLevel(cloudR, linS, uc + vec2f(cos(an), sin(an)) * (1.8 / vec2f(hs)), 0.0);
     }
-    o.refl = mix(o.refl, r2 * (1.0 / 6.0), 0.6);
+    // (a mirror realm's march now runs on most of the front budget, clouds.wgsl fsC: its mirrored clouds are clean
+    // enough to keep sharper, as the glassy brine film shows them)
+    o.refl = mix(o.refl, r2 * (1.0 / 6.0), mix(0.6, 0.35, sstep(0.3, 0.5, rowv(W2).w)));
   }
   return o;
 }

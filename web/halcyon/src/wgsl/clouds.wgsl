@@ -76,7 +76,22 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   let pk = sstep(0.1, 0.5, ty);
   var base = sat(remap(n.r, low - 1.0, 1.0, 0.0, 1.0)) * mix(1.0, prof, pk);
   // cumulus narrow with height (domes and towers, not prisms): coverage shrinks toward the local top
-  let ce = min(cov, 0.78) * (1.0 - 0.8 * ty * pow(hf, 1.5));
+  // a tower's flanks are not the weather map's outline extruded upward (on its 128 m texels, a tall cumulus was a
+  // prism with straight vertical sides): the coverage is read once more at a point pushed ~250 m about by the base
+  // noise's low octaves, which change with height, and the lower of the two holds, so lobes are carved into the
+  // flanks and they bulge in and out up the tower. (Main march samples of cumulus only, not the light march or the
+  // storm tower: one 2D fetch.)
+  var covE = cov;
+  if (det > 0.0 && pk > 0.0 && w.z - w.y < 3300.0) {
+    let wpo = p.xz + (vec2f(n.g, n.a) - 0.5) * 560.0;
+    covE = mix(cov, min(cov, wxAt(wpo).x), pk);
+  }
+  var ce = min(covE, 0.78) * (1.0 - 0.8 * ty * pow(hf, 1.5));
+  // and their sides billow: toward the cell's edge (coverage under ~0.7) the coverage is eaten by the base noise's
+  // low octaves, which change with height, so a tower's flanks bulge in and out and thin into see-through wisps
+  // instead of extruding the weather map's 2D outline into a vertical wall (the 128 m texels drew straight sides).
+  // (Rises with the coverage: the column occupancy, cloudskip.wgsl, evaluated at a raised coverage stays a superset.)
+  ce *= mix(1.0, sat((low - 0.42) * 2.6 + covE * 1.2), sstep(0.7, 0.2, covE) * pk);
   var c = sat(remap(base, 1.0 - ce, 1.0, 0.0, 1.0)) * ce * mix(prof, 1.0, pk);
   // luminous veils (emission > 0) are ribbed like noctilucent cloud: long parallel billows, slowly drifting
   let em = rowv(C4).w;
@@ -123,8 +138,13 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
     let cm = mix(ce * mix(prof, 1.0, pk), 1.0, pk);
     c = sat(remap(c, md * max(y.y, 0.6 * sp) * 0.95 * min(det, 1.0) * cm, cm, 0.0, cm));
   }
-  // cumulus are crisp (dense right behind the edge), veils stay soft
-  c = sat(c * mix(1.3, 5.0, ty * ty));
+  // cumulus are dense right behind the edge, veils stay soft; but a cumulus's outer shell is not a wall: liquid water
+  // falls off over its last tens of metres (entrainment of dry air at the edge), so the edge thins out gradually and
+  // light comes through it (backlit: a bright rim; front-lit: a soft, see-through fringe), instead of the cloud
+  // starting opaque at a cut-out outline. The core keeps its density: only the shell (ck < 0.7) is thinned, ~cubic
+  // at the outline.
+  let ck = c * mix(1.3, 5.0, ty * ty);
+  c = sat(ck) * mix(1.0, sstep(0.0, 0.7, ck), sstep(0.5, 0.9, ty) * (1.0 - sp));
   return c * w.w;
 }
 
@@ -561,7 +581,13 @@ struct CF { @location(0) front: vec4f, @location(1) refl: vec4f, @location(2) di
       // skip the mirror march where the water reflects little (Fresnel at this angle and the realm's mirror floor,
       // as composite.wgsl weighs it): most water seen from above in all realms but Mirror Salt and Aurora Ice
       let wr = max(0.02 + 0.98 * pow(1.0 - min(-d.y, 1.0), 5.0), rowv(W2).w);
-      if (wr > 0.12) { o.refl = marchAll(P, R, 1e9, i32(CU.q.w), max(nl - 2, 2), jit); }
+      // a mirror realm (Mirror Salt: reflectance floor W2.w 0.55) shows the sky's clouds twice, so its mirror march
+      // gets most of the front budget and the front's light steps: on the 28-sample budget the rays through a cloud
+      // ran out before it turned opaque, a different sample count per pixel, and the mirrored clouds were mottled.
+      // Elsewhere (reflectance a few per cent off the open water) the short march stays.
+      let mrr = sstep(0.3, 0.5, rowv(W2).w);
+      let nm = i32(mix(CU.q.w, CU.q.x * 0.8, mrr));
+      if (wr > 0.12) { o.refl = marchAll(P, R, 1e9, nm, select(max(nl - 2, 2), nl, mrr > 0.5), jit); }
       cR = cIt; cIt = 0u;
     }
   }
