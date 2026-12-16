@@ -23,6 +23,7 @@
 @group(2) @binding(10) var wzT: texture_2d<f32>;
 @group(2) @binding(11) var skO: texture_2d<f32>; // finest: 128 m columns (cloudskip.wgsl csOcc)
 var<private> gSp: f32; // the cumulonimbus share of the sample being shaded (marchSeg -> shade)
+var<private> gCs: f32; // the share of densMain's density that is the storm tower's core (densMain -> marchSeg)
 var<private> gSt: f32; // the squall field's storm share at the sample (marchSeg, csColumn -> densMain: its light steps reuse it)
 var<private> gLM: bool; // densMain is called by the light march (lightOD): no carved flanks there
 // the layer's type and erosion (wy) at the sample being lit: its light steps (within 2 km, where they change only
@@ -133,6 +134,7 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   // a squall's cumulonimbus (cloudwx.wgsl: only a squall makes the layer this thick): one solid tower with billowed
   // flanks, widening into a flat anvil at the top, instead of a 5 km stack of popcorn
   let sp = sstep(3300.0, 5400.0, w.z - w.y);
+  gCs = 0.0;
   if (sp > 0.0) {
     // heights in the whole storm (5.4 km), not in the local layer: the anvil is flat, not bent down into a lens
     let hs = (p.y - w.y) * (1.0 / 5400.0);
@@ -152,7 +154,9 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
     // (the tower's shell thins over a wider band of the field than before, sstep(need - 0.1, need + 0.16): its
     // edge is a soft, see-through fringe, not the speckle a hard edge dithers into on long steps)
     let core = sstep(need - 0.1, need + 0.16, cn) * sstep(bz - 0.016, bz + 0.024, hs) * sstep(1.0, 0.96, hs) * mix(1.0, 0.75, anvil) * sp;
-    c = max(c, core * min(cov + 0.2, 1.0));
+    let ct = core * min(cov + 0.2, 1.0);
+    gCs = sat(ct / max(c, 1e-4)); // (1 where the tower is all of it)
+    c = max(c, ct);
   }
   if (c > 0.0 && det > 0.0) {
     let tm = FR.time.x;
@@ -514,9 +518,15 @@ fn marchSeg(ro: vec3f, d: vec3f, t0: f32, t1: f32, n: i32, jit: f32, sea: bool, 
         // shading share: full early in the thickness ramp (the core exists, density-boosted, from 3.3 km on; at the
         // storm's rim a share that followed the ramp left its lower lobes sunlit white)
         gSp = sstep(3300.0, 3900.0, w.z - w.y);
-        gSt = 0.0;
-        if (FR.wxp.w != 0.0 && w.z - w.y > 1550.0) { gSt = wxStorm(wxCellT(p.xz)); }
+        gSt = 0.0; var sn = 0.0;
+        if (FR.wxp.w != 0.0 && w.z - w.y > 1550.0) { sn = wxCellT(p.xz); gSt = wxStorm(sn); }
         dens = densMain(p, w, y, lod, det) * EXT;
+        // lit as storm only where the tower makes the cloud: the ordinary cells round a squall (and Mirror Salt's
+        // own cumulus round the lone shaft) stand in a layer thickened to 3-5 km, and lit as storm base they were dark
+        // slabs with flat tops and straight sides beside the tower; they are sunlit cumulus, shaded by the tower only
+        // where its shadow falls (shade's storm-shadow test). Under the tower's heart (squall field over ~0.7, where the
+        // tower stands overhead) all cloud is storm base: scud under a cumulonimbus is dark.
+        gSp *= max(sstep(0.25, 0.75, gCs), sstep(0.62, 0.78, sn));
         hf = (p.y - w.y) / max(w.z - w.y, 1.0);
       }
     }

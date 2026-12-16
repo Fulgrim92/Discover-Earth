@@ -118,7 +118,7 @@ its last tens of metres, so edges are see-through and pass light; tower flanks a
 pushed about by the base noise, not the weather texels extruded; Mirror Salt's mirror march runs on 0.8 of the front
 budget and keeps more of its sharpness. Storms are lit physically, with no grade: sky light reaches a point in the tower
 through the column above it by two-stream diffuse transmittance, the base sees only the horizon under it, the sun's
-light diffuses through as neutral grey; rain is lit by that horizon band and by the sun through the drops' forward
+light diffuses through as neutral grey (only where the tower makes the cloud or stands overhead: the ordinary cells round a squall are sunlit cumulus in its shadow, not dark storm-base slabs); rain is lit by that horizon band and by the sun through the drops' forward
 peak where the sun ray clears the storm at its base, and a mirror realm doubles the shafts.)
 Snow holds on the rock's own shelves (where the mesh plus its fracture facets turn flatter than ~50 deg), not on
 height bands laid over the face; mountain snow in summer is firn of albedo ~0.6-0.8 with grit streaks, and Alpine
