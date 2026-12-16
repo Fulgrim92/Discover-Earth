@@ -1682,6 +1682,41 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   alb = mix(alb, vec3f(0.8, 0.82, 0.82), foamS); // swash foam sits on top of the wet sand
   } // material section (off=tmat)
 
+  // snow relief that reads in the light whatever the material path: wind drifts ~14 m across and ~45 m along the
+  // wind, and sastrugi ~3 m across, evaluated per pixel here (the baked material keeps only what its texel holds,
+  // so from a few hundred metres on a snowfield was a flat white sheet). Front-lit, it is mostly the view-dependent
+  // snow light below that shows them; these give it a surface to work on. (Only on snow: 1-2 noises a snow pixel.)
+  if (gBakeL < 0 && iceSnow > 0.05 && !isOff(OFF_TDETAIL)) {
+    let sk = clamp(iceSnow * 1.7, 0.0, 1.0);
+    let wd = vec2f(0.83, 0.55); let wq = vec2f(-wd.y, wd.x);
+    let pr = vec2f(dot(p.xz, wq), dot(p.xz, wd));
+    // the pack's own albedo: older firn (~0.7) and fresher snow (~0.8) in patches, wind-packed crests, grit streaks
+    var tone = 1.0 - 0.08 * sstep(-0.3, 0.5, nM + 0.5 * nL);
+    // (large wind drifts and lips ~40 x 120 m, which still read from a few kilometres, and ~9 x 30 m ones)
+    let wR0 = bl(40.0, fp);
+    if (wR0 > 0.0) {
+      let r0 = cvnd(pr * vec2f(1.0 / 40.0, 1.0 / 120.0) + vec2f(3.1, 0.4 * nM), 454u);
+      let gR = (wq * (r0.y / 40.0) + wd * (r0.z / 120.0)) * 4.5;
+      dg += vec3f(gR.x, 0.0, gR.y) * (sk * wR0);
+      tone -= 0.09 * sstep(-0.4, 0.6, r0.x) * wR0; // wind-packed crests: denser, a little greyer
+    }
+    // on steep snow, runnels of grit and old meltwater darken streaks down the fall line
+    let wSt = bl(6.0, fp) * sstep(0.15, 0.4, slope);
+    if (wSt > 0.0) { tone -= 0.14 * sstep(-0.1, 0.7, cvn(vec2f(u * (1.0 / 6.0), h * (1.0 / 70.0)), 457u)) * wSt; }
+    let wR1 = bl(9.0, fp);
+    if (wR1 > 0.0) {
+      let r1 = cvnd(pr * vec2f(1.0 / 9.0, 1.0 / 30.0) + vec2f(0.0, 0.31 * nM), 455u);
+      let gR = (wq * (r1.y / 9.0) + wd * (r1.z / 30.0)) * 1.1;
+      dg += vec3f(gR.x, 0.0, gR.y) * (sk * wR1);
+    }
+    let wR2 = bl(3.2, fp);
+    if (wR2 > 0.0) { // sastrugi: sharp crests (ridged), elongated along the wind
+      let r2 = cvnd(pr * vec2f(1.0 / 3.2, 1.0 / 11.0) + 7.3, 456u);
+      let gS = (wq * (r2.y / 3.2) + wd * (r2.z / 11.0)) * (-sign(r2.x) * 0.22);
+      dg += vec3f(gS.x, 0.0, gS.y) * (sk * wR2);
+    }
+    alb *= mix(1.0, tone, sk);
+  }
   // detail normal: remove the part of the detail gradient along the normal, tilt against it
   var n = normalize(gn - (dg - gn * dot(dg, gn)));
   n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), flatN));
@@ -1749,6 +1784,29 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   if (snowK > 0.01) {
     let wrapS = clamp((ndl + 0.35) * (1.0 / 1.35), 0.0, 1.0);
     col += alb * sunC * sh * max(wrapS * wrapS - max(ndl, 0.0), 0.0) * vec3f(0.42, 0.7, 1.0) * (0.6 * snowK);
+    // Snow is not Lambertian. Its sunlit radiance follows Kokhanovsky's semi-infinite snow reflectance
+    // (Kokhanovsky and Zege 2004, Kokhanovsky and Breon 2012): R0 = (A + B (m0 + m) + C m0 m + P(theta)) / (4 (m0 + m)),
+    // A 1.247, B 1.186, C 5.157, P(theta) = 11.1 exp(-0.087 theta) + 1.1 exp(-0.014 theta), theta the scattering angle
+    // in degrees: about 1 (Lambert) in most geometries, a broad forward lobe looking toward a low sun across a slope
+    // (the sheen on snow against the light), a little dimmer than Lambert seen at a grazing angle with the sun behind.
+    // Clamped at 2 so a grazing forward view cannot blow out. The sub-pixel roughness (grains, sastrugi) casts tiny
+    // shadows that show only when the view is away from the sun's direction and the light is grazing; the sky and the
+    // light that came through the grains fill them (blue). Exposure-safe: front-lit (R0 ~ 1.05-1.1 at m0 = m = 1, the
+    // brightest a field gets) the sun term rises by at most ~10 % against Lambert, and only where it faces the sun
+    // square on, which is under the tone curve's shoulder for Alpine (DESIGN 5: snow at 0.6-0.8, 0.3 EV down).
+    let m0 = max(ndl, 0.0);
+    let mv = max(dot(n, V), 0.02);
+    let vl = dot(V, L); // 1: the sun right behind the camera, -1: looking into it
+    let th = degrees(acos(clamp(-vl, -1.0, 1.0)));
+    let pth = 11.1 * exp(-0.087 * th) + 1.1 * exp(-0.014 * th);
+    let r0k = min((1.247 + 1.186 * (m0 + mv) + 5.157 * m0 * mv + pth) / (4.0 * (m0 + mv) + 1e-3), 2.0);
+    // (normalised to its value with the sun and the view straight down the normal, 1.108: a front-lit field keeps
+    // the brightness the look was tuned at, the anisotropy only shapes it)
+    let ani = r0k * (1.0 / 1.108);
+    // visible micro-shadow: grows with the light's grazing angle and with the angle between the view and the sun
+    let msh = 0.45 * pow(1.0 - m0, 1.5) * clamp(0.3 + 0.7 * (1.0 - vl), 0.0, 1.0);
+    let sunS = alb * sunC * m0 * sh * kd;
+    col += snowK * (sunS * (ani * (1.0 - msh) - 1.0) + sunS * msh * vec3f(0.3, 0.5, 0.85) * 0.45);
   }
   // Slot Canyons: the sunlit upper walls fill the slot with warm bounced light (the glow of Antelope Canyon)
   // strongest on the wall that faces the sunlit one (its normal points away from the sun)
