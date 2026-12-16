@@ -69,6 +69,8 @@ fn cvnd(p: vec2f, s: u32) -> vec3f { gCost += 1.0; return vnoised(p, s); }
 fn cvn(p: vec2f, s: u32) -> f32 { gCost += 1.0; return vnoised(p, s).x; }
 fn chf(x: i32, y: i32, s: u32) -> f32 { gCost += 0.22; return hf(x, y, s); }
 fn cfbm2(p: vec2f, s: u32) -> f32 { gCost += 2.0; return fbm(p, 2, s); }
+// a noise term under a weight (band limit, mask): w x noise, not evaluated where w is 0 (same value)
+fn wvn(p: vec2f, s: u32, w: f32) -> f32 { if (w <= 0.0) { return 0.0; } return cvn(p, s) * w; }
 
 // 3D value noise with analytic gradient: (value in [-1,1], d/dx, d/dy, d/dz)
 fn vn3d(p: vec3f) -> vec4f {
@@ -156,21 +158,30 @@ fn groundDetail(xz: vec2f, fp: f32) -> vec4f {
 }
 
 // pebbles / scree: domed stones on a jittered grid (cell c in m). Returns (stone height 0..1, dH/dx, dH/dz, tone)
+// (only the cells whose stone can reach q are visited: a stone's centre lies 0.15-0.85 into its cell and its radius
+// is under 0.72, so the row or column of cells on the far side of q is out of reach unless q is within 0.42-0.58 of
+// its cell, and a centre 0.72 or more away needs no radius hash; same result as the full 3x3, about half the hashes)
 fn pebbles(xz: vec2f, c: f32) -> vec4f {
   let q = xz / c;
   let g = floor(q);
+  let f = q - g;
   var best = vec4f(0.0, 0.0, 0.0, 0.5);
-  for (var j = -1; j <= 1; j++) {
-    for (var i = -1; i <= 1; i++) {
+  let i0 = select(-1, 0, f.x > 0.58); let i1 = select(1, 0, f.x < 0.42);
+  let j0 = select(-1, 0, f.y > 0.58); let j1 = select(1, 0, f.y < 0.42);
+  for (var j = j0; j <= j1; j++) {
+    for (var i = i0; i <= i1; i++) {
       let ci = i32(g.x) + i; let cj = i32(g.y) + j;
       let pt = vec2f(f32(ci), f32(cj)) + 0.15 + 0.7 * vec2f(chf(ci, cj, 400u), chf(ci, cj, 401u));
-      let r = 0.42 + 0.3 * chf(ci, cj, 402u);
-      let d = (q - pt) / r;
-      let dd = dot(d, d);
-      if (dd < 1.0) {
-        let s = sqrt(1.0 - dd);
-        let hh = s * r;
-        if (hh > best.x) { best = vec4f(hh, -d / max(s, 0.15) * 0.9, chf(ci, cj, 403u)); }
+      let e = q - pt;
+      if (dot(e, e) < 0.5185) {
+        let r = 0.42 + 0.3 * chf(ci, cj, 402u);
+        let d = e / r;
+        let dd = dot(d, d);
+        if (dd < 1.0) {
+          let s = sqrt(1.0 - dd);
+          let hh = s * r;
+          if (hh > best.x) { best = vec4f(hh, -d / max(s, 0.15) * 0.9, chf(ci, cj, 403u)); }
+        }
       }
     }
   }
@@ -179,16 +190,27 @@ fn pebbles(xz: vec2f, c: f32) -> vec4f {
 
 // mixed stone sizes for scree and talus: blocks of ~1.2 m (rotated lattice) among cobbles of ~0.35 m, the blocks where
 // big is 1; returns (height above the gaps, gradient xz in world axes, tone 0..1) and the band-limit weight in .w of o2
+// (the blocks do not depend on big: the base scree and the Home talus of one pixel share them through gBlk)
+var<private> gBlk: vec4f;
+var<private> gBlkOK: bool = false;
+var<private> gRag: f32;
+var<private> gRagOK: bool = false;
 fn stones(xz: vec2f, fp: f32, big: f32, o2: ptr<function, f32>) -> vec4f {
-  var st = pebbles(rotq(xz) + 31.7, 1.2);
-  st = vec4f(st.x, rotT(st.yz), st.w);
+  if (!gBlkOK) { let b = pebbles(rotq(xz) + 31.7, 1.2); gBlk = vec4f(b.x, rotT(b.yz), b.w); gBlkOK = true; }
+  var st = gBlk;
   var pw = bl(1.2, fp);
   if (fp < 0.12 && (st.x < 0.05 || big < 0.5)) {
     let ws = bl(0.35, fp) * (1.0 - big * sstep(0.0, 0.08, st.x));
-    st = mix(st, pebbles(xz, 0.35), ws); pw = mix(pw, bl(0.35, fp), ws);
+    if (ws > 0.0) { st = mix(st, pebbles(xz, 0.35), ws); pw = mix(pw, bl(0.35, fp), ws); }
   }
   *o2 = pw;
   return st;
+}
+
+// ragged-edge noise of scree and talus rims (one evaluation per pixel, shared)
+fn ragged(xz: vec2f) -> f32 {
+  if (!gRagOK) { gRag = cvn(rotq(xz * (1.0 / 1.3)) + 4.7, 267u); gRagOK = true; }
+  return gRag;
 }
 
 // irregular salt polygons (1-3 m): distance to the nearest cell edge in cell units (mirrored in composite.wgsl)
@@ -435,6 +457,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let tm = FR.time.x;
   let q = FR.time.w;
   gCost += 10.0; // fetches, realm rows, shadows, lighting
+  gBlkOK = false; gRagOK = false; // per-surface caches (a silhouette pixel shades two points)
   if (isOff(OFF_TFLAT)) { var ob: FOut; ob.c = vec4f(0.12, 0.14, 0.1, 1.0); ob.d = vec4f(dist, 0.0, 0.0, 1.0); return ob; }
 
   // clipmap data at the finest covering level, cross-faded to the next at its edge
@@ -581,22 +604,34 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // a pure Stone Forest pixel evaluates one rock detail, with the pillar walls' own scale (vertically stretched
   // beds, softer cracks), shared by the generic rock blend here and the walls below
   let stoneOnly = M4v.z > 0.99;
-  if ((rockMask > 0.02 || mB.z > 0.1 || stoneOnly) && !isOff(OFF_TDETAIL)) {
+  let gH = 0.5 + 0.15 * gd.x;
+  let tw = 0.06 + min(fp * 0.02, 0.2);
+  let wBaseA = 1.0 - min(wPaint + wSalt + wStone + wIce + wLum + wAtoll + wCanyon + wAlp, 1.0);
+  // Skip the rock detail where nothing reads it (same picture, fewer 3D noises on turf): rockW below is 0 whatever
+  // the detail when even the palest rock tone it can make (rd.x <= 1.52, so rH <= its value at rd.x = 1 plus 0.21)
+  // cannot lift the rock over the turf, and then only these read rd: the base cover's rock tone (weighted by the
+  // scree it would have, or by the bare ground of a realm with little grass), the Home tide line, the Ice nunataks,
+  // the Alpine granite on steep ground (and wherever Home's knoll outcrops reach the Alpine or Atoll rock), salt
+  // cones and slot masks (mB.z) and the Stone Forest walls (stoneOnly)
+  let rockCan = (rockMask - 0.5) * 1.7 + (0.71 + 0.3 * nM + 0.15 * nS - gH) * 0.8 > -tw - 0.01;
+  let screeCan = sstep(0.12, 0.3, slope + 0.1 * nM) * sstep(-0.1, 0.35, nS + 0.6 * conc + 0.3 * nM) > 0.0;
+  let rdRead = rockCan || mB.z > 0.1 || stoneOnly || (wBaseA > 0.01 && (screeCan || M0v.w < 0.999)) ||
+    (wHome > 0.01 && h < 2.6) || (wIce > 0.01 && h > 8.0) || (wAlp > 0.01 && slope + 0.06 * nM > 0.42) ||
+    (wHome > 0.01 && (wAlp > 0.01 || wAtoll > 0.01)); // (Home's outcrops raise rockW later: Alpine, Atoll read it)
+  if ((rockMask > 0.02 || mB.z > 0.1 || stoneOnly) && rdRead && !isOff(OFF_TDETAIL)) {
     if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); }
     // Slot Canyons: the sandstone's detail is its own (flowing beds and scallops in the canyon block below)
     else if (M7v.y > 0.5) { }
     else { rd = rockDetail(p, fp, 1.0, 1.0); }
   }
   let rH = 0.5 + 0.3 * nM + 0.4 * (rd.x - 1.0) + 0.15 * nS;
-  let gH = 0.5 + 0.15 * gd.x;
-  let tw = 0.06 + min(fp * 0.02, 0.2);
   rockW = sstep(-tw, tw, (rockMask - 0.5) * 1.7 + (rH - gH) * 0.8) * step(0.02, rockMask);
   // scree collects in hollows under rock; soil shows at the edges of the turf
   let rockNear = sstep(0.12, 0.3, slope + 0.1 * nM);
   screeW = (1.0 - rockW) * rockNear * sstep(-0.1, 0.35, nS + 0.6 * conc + 0.3 * nM);
   // ragged rim: turf tufts reach into the partly covered edge of a scree patch
   if (screeW > 0.01 && screeW < 0.99 && fp < 0.5) {
-    screeW = clamp(screeW + 1.4 * screeW * (1.0 - screeW) * cvn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * bl(1.3, fp), 0.0, 1.0);
+    screeW = clamp(screeW + 1.4 * screeW * (1.0 - screeW) * ragged(p.xz) * bl(1.3, fp), 0.0, 1.0);
   }
   let soilW = (1.0 - rockW) * (1.0 - screeW) * sstep(0.3, 0.6, rockMask + 0.25 * nS) * 0.55;
 
@@ -605,7 +640,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let hollow = sstep(0.02, 0.35, conc);
   // the base cover's albedo (turf, soil, scree, uplands): only where some realm shows it (Home, and blends into
   // Home); every other realm replaces the albedo with its own (a real branch: no turf noise under salt or ice)
-  let wBaseA = 1.0 - min(wPaint + wSalt + wStone + wIce + wLum + wAtoll + wCanyon + wAlp, 1.0);
   var heather = 0.0;
   dg += rd.yzw * rockW;
   if (wBaseA > 0.01) {
@@ -632,7 +666,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // each fading to its mean as it drops under a few pixels, so the turf keeps a grain instead of a smear
   let wCl = bl(2.2, fp);
   if (wCl > 0.0 && M0v.w > 0.0) {
-    let cl1 = cvn(rotq(p.xz * (1.0 / 2.2)), 238u) + 0.5 * cvn(rotq(rotq(p.xz * (1.0 / 0.9))), 239u) * bl(0.9, fp);
+    let cl1 = cvn(rotq(p.xz * (1.0 / 2.2)), 238u) + 0.5 * wvn(rotq(rotq(p.xz * (1.0 / 0.9))), 239u, bl(0.9, fp));
     grass *= 1.0 + 0.16 * cl1 * wCl;
   }
   let wWs = bl(2.5, fp);
@@ -752,7 +786,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     if (tal > 0.01) {
       // ragged edge: turf tufts reach into the partly covered rim instead of a clean outline
       let wE = bl(1.3, fp);
-      if (wE > 0.0) { tal = clamp(tal + 1.4 * tal * (1.0 - tal) * cvn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * wE, 0.0, 1.0); }
+      if (wE > 0.0) { tal = clamp(tal + 1.4 * tal * (1.0 - tal) * ragged(p.xz) * wE, 0.0, 1.0); }
       var talus = M1v.rgb * 1.55 * (0.85 + 0.3 * gd.x + 0.15 * nS);
       if (fp < 0.4) {
         // mixed sizes: blocks of ~1.2 m among cobbles of ~0.35 m, the blocks gathered where the apron is coarse (the
@@ -808,7 +842,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
         }
       }
       // low outcrops on the knolls: lichen-grey basalt breaking the turf
-      let oc = sstep(0.55, 0.8, cvn(rotq(p.xz * (1.0 / 16.0) + vec2f(5.5, 2.2)), 266u) * bl(16.0, fp) + 0.25 * m2 - 0.6 * conc) * sstep(0.0, 0.5, m1);
+      let oc = sstep(0.55, 0.8, wvn(rotq(p.xz * (1.0 / 16.0) + vec2f(5.5, 2.2)), 266u, bl(16.0, fp)) + 0.25 * m2 - 0.6 * conc) * sstep(0.0, 0.5, m1);
       g2 = mix(g2, vec3f(0.11, 0.11, 0.1) * (0.85 + 0.3 * gd.x), oc * 0.75); // lichen-grey
       rockW = max(rockW, oc * 0.7 * flatH);
       alb = mix(alb, g2, flatH);
@@ -840,7 +874,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let wv = max(wid, fp * 0.7);
     let strk = sstep(wv, wv * 0.3, abs(cu)) * present * (wid / wv);
     var flow = 0.55;
-    if (gBakeL < 0) { flow += 0.45 * cvn(vec2f(u * 0.5, (h + tm * 7.0) * 0.25), 243u); }
+    if (gBakeL < 0 && strk > 0.0) { flow += 0.45 * cvn(vec2f(u * 0.5, (h + tm * 7.0) * 0.25), 243u); } // (flow only scales the thread)
     let fall = strk * steep * max(gully, 0.25) * wHome * flow * sstep(1.0, 8.0, h);
     // spray: a wider wet halo around each thread and a white mist at the foot of the drop
     let halo = sstep(6.0, 0.5, abs(cu)) * present * max(gully, 0.25) * wHome;
@@ -859,7 +893,9 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       let fc = floor(p.xz * 3.0);
       let fh = chf(i32(fc.x), i32(fc.y), 250u);
       let fpp = p.xz * 3.0 - fc - 0.5;
-      let dens = sstep(0.1, 0.5, cvn(p.xz * (1.0 / 23.0), 251u)) * (1.0 - rockW) * (1.0 - shore) * (1.0 - heather);
+      // (dens <= 1: the density noise only where this cell's hash can pass it)
+      var dens = 0.0;
+      if (fh < 0.22) { dens = sstep(0.1, 0.5, cvn(p.xz * (1.0 / 23.0), 251u)) * (1.0 - rockW) * (1.0 - shore) * (1.0 - heather); }
       if (fh < 0.22 * dens) {
         let dot1 = sstep(0.22, 0.1, length(fpp)) * bl(0.33, fp) * M5v.w * sstep(20.0, 35.0, dist); // real flowers take over near
         let k = chf(i32(fc.x), i32(fc.y), 252u);
@@ -1040,7 +1076,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       if (k < 0.02) { cc = mix(cc, vec3f(0.2, 0.11, 0.05), 0.6); }       // rare rust crown
       else if (k < 0.032) { cc = mix(cc, vec3f(0.36, 0.3, 0.32), 0.45); } // rare pale flowering crown, half blended
       else if (k < 0.045) { cc = mix(cc, vec3f(0.3, 0.28, 0.1), 0.45); }
-      let lc = 1.0 + 0.35 * cvn(p.xz * (1.0 / 0.9), 173u) * bl(0.9, fp) + 0.15 * gd.x;
+      let lc = 1.0 + 0.35 * wvn(p.xz * (1.0 / 0.9), 173u, bl(0.9, fp)) + 0.15 * gd.x;
       let gap = sstep(0.7, 1.05, bdd);
       canopy = mix(canopy, cc * lc * (1.0 - 0.8 * gap), cfp);
     }
@@ -1235,122 +1271,140 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let wallW = sstep(0.5, 2.5, rimD) * sstep(0.97, 0.88, fr) * sstep(0.02, 0.1, mB.z) * sstep(0.06, 0.2, slope);
     // on a wall, xz noise would draw vertical streaks: the wall's own noise runs along it (u) and along the beds
     dg -= vec3f(gd.y, 0.0, gd.z) * wallW * wCanyon;
-    // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
-    // lean from the scallops (+ lean tips the normal down, under an overhang)
-    // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
-    // turns from texel to texel on a wall a few texels across
-    let mqv = 0.045 * vec2f(cvn(p.xz * (1.0 / 85.0), 478u), cvn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
-    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(cvn(p.xz * (1.0 / 900.0), 413u), cvn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
-    let sn1 = cvnd(sq1, 415u);
-    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(cvn(p.xz * (1.0 / 380.0), 423u), cvn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
-    let sn2 = cvnd(sq2, 425u);
-    let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
-    let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
-    let use2 = sd2 < sd1 && cvn(p.xz * (1.0 / 450.0), 426u) > 0.17;
-    let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
-    let hd = -sg / max(length(sg), 1e-6);
-    // how squarely the wall faces the eye: seen along a slot, any family of bed lines converges on its vanishing
-    // point as rays, so the fine beds fade where the wall is seen edge-on (their spacing on screen collapses there)
-    let wFace = sstep(0.08, 0.35, abs(dot(vec3f(hd.x, 0.0, hd.y), V)));
-    // (3D: the contour coordinate u turns with the baked gradient, texel by texel, and would print blocks)
-    let wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
-    // beds: height warped by a slow wave along the wall, so the lines flow round the curves
-    let bw = h + 2.5 * cvn(p.xz * (1.0 / 30.0), 470u) + 0.6 * cvn(p.xz * (1.0 / 14.0), 471u) * bl(14.0, fp);
-    // cross-bedded, as Navajo sandstone is: the laminae of one set dip one way, those of the next another way, and
-    // each set is a few metres thick and wanders in 3D, its base truncating the lines under it. Level beds running
-    // the length of a slot are straight lines that all converge on the vanishing point: seen down the slot they drew
-    // the walls as rays of a zoom blur. (Each set's band is made on its own and the bands are blended: blending the
-    // dips would pack the lines into the boundary.)
-    let setN = vn3d(p * vec3f(1.0 / 8.0, 1.0 / 3.5, 1.0 / 8.0) + vec3f(2.0, 9.0, 4.0)).x;
-    let sB = sstep(-0.15, 0.15, setN);
-    let bwA = bw + dot(p.xz, vec2f(0.83, 0.56)) * 0.22 + 0.9 * wN;
-    let bwB = bw + dot(p.xz, vec2f(-0.6, 0.8)) * 0.3 - 0.7 * wN;
-    let trunc = sstep(0.0, 0.6, abs(2.0 * sB - 1.0)); // the lines thin out towards a set boundary
-    let bf = mix(sstep(0.55, 0.95, sin(bwA * (6.2832 / 0.9))), sstep(0.55, 0.95, sin(bwB * (6.2832 / 0.8))), sB) * trunc * bl(0.9, fp * 2.0) - 0.15; // fine beds: thin pale lines
-    let bm = mix(sin(bwA * (6.2832 / 2.6)), sin(bwB * (6.2832 / 2.2)), sB) * (0.4 + 0.6 * trunc) * bl(2.6, fp);
-    // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
-    let gold = vec3f(0.84, 0.6, 0.36);
-    let rv = vec3f(0.46, 0.19, 0.25);
-    var ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
-    ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
-    // (the sharp bed lines soften within a few metres of the eye, where they would trace the zigzag of the wall's
-    // 0.5 m mesh facets; there a world-space grain stretched along the beds keeps the rock textured: thin wavy
-    // laminae from a 3D noise, which no facet bends into a line)
-    let nearF = mix(0.35, 1.0, sstep(4.0, 16.0, dist));
-    var grain = 0.0; var grainN = vec3f(0.0);
-    let wgr = bl(0.5, fp) * (1.0 - sstep(10.0, 30.0, dist));
-    if (wgr > 0.0) {
-      let g1 = vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6));
-      grain = (g1.x * 0.7 + vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
-      // (and the wall's relief: the laminae stand out as fine ribs, so a near wall is not a smooth plaster sheet;
-      // the wall's normal is its own sculpted one, gWallN, so the relief goes there)
-      grainN = g1.yzw * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6) * (0.02 * wgr);
+    // (sections by where they show, all to the same picture: the slot's facing only where the wall normal is used
+    // (wallN), the slot walls' beds and colour only where the slickrock does not cover them (top < 1) or the wall and
+    // floor read them, the slickrock and juniper only where it shows (top > 0): a mesa pixel skips the slot noises,
+    // a wall pixel the slickrock ones)
+    let wallN = sstep(0.5, 2.5, rimD) * sstep(0.02, 0.1, mB.z) * max(sstep(0.06, 0.2, slope), sstep(0.8, 0.95, fr));
+    let top = sstep(0.36, 0.18, slope) * (1.0 - wallW);
+    var hd = vec2f(1.0, 0.0); var wFace = 1.0;
+    if (wallN > 0.0) {
+      // the mesh's own tilt on a near-vertical heightfield wall is facet noise: keep only its facing, and take the
+      // lean from the scallops (+ lean tips the normal down, under an overhang)
+      // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
+      // turns from texel to texel on a wall a few texels across
+      let mqv = 0.045 * vec2f(cvn(p.xz * (1.0 / 85.0), 478u), cvn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
+      let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(cvn(p.xz * (1.0 / 900.0), 413u), cvn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
+      let sn1 = cvnd(sq1, 415u);
+      let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(cvn(p.xz * (1.0 / 380.0), 423u), cvn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
+      let sn2 = cvnd(sq2, 425u);
+      let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
+      let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
+      let use2 = sd2 < sd1 && cvn(p.xz * (1.0 / 450.0), 426u) > 0.17;
+      let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
+      hd = -sg / max(length(sg), 1e-6);
+      // how squarely the wall faces the eye: seen along a slot, any family of bed lines converges on its vanishing
+      // point as rays, so the fine beds fade where the wall is seen edge-on (their spacing on screen collapses there)
+      wFace = sstep(0.08, 0.35, abs(dot(vec3f(hd.x, 0.0, hd.y), V)));
     }
-    ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF * mix(1.0, wFace, wallW) + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
-    ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, cvn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
-    // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
-    // does: a + y gradient tips the normal down), with fine grooves along the beds
-    let lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
-    let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * cvn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
-    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * cvn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD) * mix(0.4, 1.0, wFace));
-    let grv = wallW * (0.12 * mix(cos(bwA * (6.2832 / 1.7)), cos(bwB * (6.2832 / 1.5)), sB) * bl(1.7, fp) + 0.04 * mix(cos(bwA * (6.2832 / 0.45)), cos(bwB * (6.2832 / 0.45)), sB) * bl(0.45, fp * 2.5));
-    dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
+    var wN = 0.0; var bw = h; var sB = 0.0; var bwA = 0.0; var bwB = 0.0; var nearF = 1.0; var lipZ = 0.0;
+    var lean = 0.0; var grv = 0.0; var ss = vec3f(0.0); var grain = 0.0; var grainN = vec3f(0.0);
+    if (top < 1.0 || wallN > 0.0 || slot > 0.0) {
+      // (3D: the contour coordinate u turns with the baked gradient, texel by texel, and would print blocks)
+      wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
+      // beds: height warped by a slow wave along the wall, so the lines flow round the curves
+      bw = h + 2.5 * cvn(p.xz * (1.0 / 30.0), 470u) + 0.6 * wvn(p.xz * (1.0 / 14.0), 471u, bl(14.0, fp));
+      // cross-bedded, as Navajo sandstone is: the laminae of one set dip one way, those of the next another way, and
+      // each set is a few metres thick and wanders in 3D, its base truncating the lines under it. Level beds running
+      // the length of a slot are straight lines that all converge on the vanishing point: seen down the slot they drew
+      // the walls as rays of a zoom blur. (Each set's band is made on its own and the bands are blended: blending the
+      // dips would pack the lines into the boundary.)
+      let setN = vn3d(p * vec3f(1.0 / 8.0, 1.0 / 3.5, 1.0 / 8.0) + vec3f(2.0, 9.0, 4.0)).x;
+      sB = sstep(-0.15, 0.15, setN);
+      bwA = bw + dot(p.xz, vec2f(0.83, 0.56)) * 0.22 + 0.9 * wN;
+      bwB = bw + dot(p.xz, vec2f(-0.6, 0.8)) * 0.3 - 0.7 * wN;
+      let trunc = sstep(0.0, 0.6, abs(2.0 * sB - 1.0)); // the lines thin out towards a set boundary
+      let bf = mix(sstep(0.55, 0.95, sin(bwA * (6.2832 / 0.9))), sstep(0.55, 0.95, sin(bwB * (6.2832 / 0.8))), sB) * trunc * bl(0.9, fp * 2.0) - 0.15; // fine beds: thin pale lines
+      let bm = mix(sin(bwA * (6.2832 / 2.6)), sin(bwB * (6.2832 / 2.2)), sB) * (0.4 + 0.6 * trunc) * bl(2.6, fp);
+      // depth colour: pale gold at the rim, orange, then deep red-violet where no sky reaches
+      let gold = vec3f(0.84, 0.6, 0.36);
+      let rv = vec3f(0.46, 0.19, 0.25);
+      ss = mix(gold, M1v.rgb, sstep(3.0, 20.0, rimD + 3.0 * wN));
+      ss = mix(ss, rv, sstep(18.0, 38.0, rimD + 4.0 * wN));
+      // (the sharp bed lines soften within a few metres of the eye, where they would trace the zigzag of the wall's
+      // 0.5 m mesh facets; there a world-space grain stretched along the beds keeps the rock textured: thin wavy
+      // laminae from a 3D noise, which no facet bends into a line)
+      nearF = mix(0.35, 1.0, sstep(4.0, 16.0, dist));
+      let wgr = bl(0.5, fp) * (1.0 - sstep(10.0, 30.0, dist));
+      if (wgr > 0.0) {
+        let g1 = vn3d(vec3f(p.x, bw, p.z) * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6));
+        grain = (g1.x * 0.7 + vn3d(p * vec3f(1.0 / 0.5, 1.0 / 0.12, 1.0 / 0.5) + vec3f(5.0, 1.0, 3.0)).x * 0.3) * wgr;
+        // (and the wall's relief: the laminae stand out as fine ribs, so a near wall is not a smooth plaster sheet;
+        // the wall's normal is its own sculpted one, gWallN, so the relief goes there)
+        grainN = g1.yzw * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6) * (0.02 * wgr);
+      }
+      ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF * mix(1.0, wFace, wallW) + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
+      ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, cvn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
+      // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
+      // does: a + y gradient tips the normal down), with fine grooves along the beds
+      lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
+      let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * cvn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
+      lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * cvn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD) * mix(0.4, 1.0, wFace));
+      grv = wallW * (0.12 * mix(cos(bwA * (6.2832 / 1.7)), cos(bwB * (6.2832 / 1.5)), sB) * bl(1.7, fp) + 0.04 * mix(cos(bwA * (6.2832 / 0.45)), cos(bwB * (6.2832 / 0.45)), sB) * bl(0.45, fp * 2.5));
+      dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
+      // under the lip: no sky, darker
+      ss *= 1.0 - 0.3 * wallW * lipZ;
+    }
     // (and it rounds into the floor at the base, so the floor's sawtooth edge meets a wall lit like the floor)
     let wny = 0.12 - 0.9 * (lean + grv * nearF * wFace) + 1.6 * sstep(0.78, 0.97, fr) + 5.0 * sstep(0.94, 1.0, fr);
     gWallD = rimD;
     // (its weight runs on down to the floor, where wny has turned it up: the wall mask's own cut-offs, by depth
     // fraction and by the per-texel slope, let the mesh's texel facets through at the foot of the wall as stair-step
     // blocks)
-    let wallN = sstep(0.5, 2.5, rimD) * sstep(0.02, 0.1, mB.z) * max(sstep(0.06, 0.2, slope), sstep(0.8, 0.95, fr));
     gWallN = vec4f(normalize(normalize(vec3f(hd.x, wny, hd.y)) - grainN), wallN * wCanyon);
     gWallL = max(gWallN.w, slot * sstep(6.0, 12.0, rimD));
-    // under the lip: no sky, darker
-    ss *= 1.0 - 0.3 * wallW * lipZ;
     // slickrock: cream with a pale orange cast in broad patches; cross-bed sets in two directions, the boundary
     // between sets truncating the lines; cracks, potholes, sand pockets and juniper
-    let top = sstep(0.36, 0.18, slope) * (1.0 - wallW);
-    // cross-bed sets (Coyote Buttes): each set's laminae dip one way, so on the rock they are the contours of the
-    // height plus that dip: lines that wrap round the domes, a few metres to tens of metres apart, soft, and worn away
-    // in places. Two sets with their own dips meet at a wavy boundary that truncates the lines. (Each set's band is
-    // made on its own and the bands are blended: blending the dips would pack hundreds of lines into the boundary.)
-    let setS = sstep(-0.12, 0.12, cvn(p.xz * (1.0 / 110.0), 496u));
-    let xw = 1.0 * cvn(p.xz * (1.0 / 40.0), 498u) + 2.0 * cvn(p.xz * (1.0 / 160.0), 497u);
-    let lamA = h + dot(p.xz, vec2f(0.83, 0.56)) * 0.09 + xw;
-    let lamB = h + dot(p.xz, vec2f(-0.6, 0.8)) * 0.12 + xw;
-    let xB = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 3.6)), sin(lamB * (6.2832 / 2.9)), setS);
-    let xb = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 0.9)), sin(lamB * (6.2832 / 0.8)), setS);
-    let crust = sstep(0.1, 0.7, cvn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM);
-    let wear = sstep(-0.3, 0.4, cvn(p.xz * (1.0 / 70.0), 604u)) * (1.0 - 0.7 * crust);
-    let orng = sstep(-0.3, 0.7, cvn(p.xz * (1.0 / 140.0), 475u));
-    var sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.7),
-      clamp(0.12 + 0.5 * orng + wear * (0.42 * xB * bl(30.0, fp) + 0.12 * xb * bl(8.0, fp)) - 0.14, 0.0, 1.0));
-    sr *= 0.95 + 0.1 * gd.x + 0.08 * nM;
-    sr = mix(sr, sr * vec3f(0.74, 0.66, 0.62), crust * 0.55); // weathered grey-brown crust
-    let crk = (sstep(0.05, 0.0, abs(cvn(p.xz * (1.0 / 18.0), 499u))) * bl(4.0, fp) +
-      0.6 * sstep(0.04, 0.0, abs(cvn(rotq(p.xz * (1.0 / 6.0)), 477u))) * bl(1.5, fp)) * sstep(-0.2, 0.3, nM);
-    sr *= 1.0 - 0.4 * min(crk, 1.0);
-    let pot = sstep(0.62, 0.72, cvn(rotq(p.xz * (1.0 / 5.0)) + 2.3, 473u)) * sstep(0.0, 0.4, nS) * bl(2.0, fp);
-    sr = mix(sr, M1v.rgb * 0.45, pot * 0.8);
-    let sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
-    sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
+    var sr = vec3f(0.0); var sandP = 0.0;
+    if (top > 0.0) {
+      // cross-bed sets (Coyote Buttes): each set's laminae dip one way, so on the rock they are the contours of the
+      // height plus that dip: lines that wrap round the domes, a few metres to tens of metres apart, soft, and worn away
+      // in places. Two sets with their own dips meet at a wavy boundary that truncates the lines. (Each set's band is
+      // made on its own and the bands are blended: blending the dips would pack hundreds of lines into the boundary.)
+      let setS = sstep(-0.12, 0.12, cvn(p.xz * (1.0 / 110.0), 496u));
+      let xw = 1.0 * cvn(p.xz * (1.0 / 40.0), 498u) + 2.0 * cvn(p.xz * (1.0 / 160.0), 497u);
+      let lamA = h + dot(p.xz, vec2f(0.83, 0.56)) * 0.09 + xw;
+      let lamB = h + dot(p.xz, vec2f(-0.6, 0.8)) * 0.12 + xw;
+      let xB = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 3.6)), sin(lamB * (6.2832 / 2.9)), setS);
+      let xb = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 0.9)), sin(lamB * (6.2832 / 0.8)), setS);
+      let crust = sstep(0.1, 0.7, cvn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM);
+      let wear = sstep(-0.3, 0.4, cvn(p.xz * (1.0 / 70.0), 604u)) * (1.0 - 0.7 * crust);
+      let orng = sstep(-0.3, 0.7, cvn(p.xz * (1.0 / 140.0), 475u));
+      sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.7),
+        clamp(0.12 + 0.5 * orng + wear * (0.42 * xB * bl(30.0, fp) + 0.12 * xb * bl(8.0, fp)) - 0.14, 0.0, 1.0));
+      sr *= 0.95 + 0.1 * gd.x + 0.08 * nM;
+      sr = mix(sr, sr * vec3f(0.74, 0.66, 0.62), crust * 0.55); // weathered grey-brown crust
+      var crk = 0.0; let kN = sstep(-0.2, 0.3, nM); let wk1 = bl(4.0, fp); let wk2 = bl(1.5, fp);
+      if (kN > 0.0 && wk1 > 0.0) { crk += sstep(0.05, 0.0, abs(cvn(p.xz * (1.0 / 18.0), 499u))) * wk1; }
+      if (kN > 0.0 && wk2 > 0.0) { crk += 0.6 * sstep(0.04, 0.0, abs(cvn(rotq(p.xz * (1.0 / 6.0)), 477u))) * wk2; }
+      crk *= kN;
+      sr *= 1.0 - 0.4 * min(crk, 1.0);
+      var pot = 0.0; let wpo = sstep(0.0, 0.4, nS) * bl(2.0, fp);
+      if (wpo > 0.0) { pot = sstep(0.62, 0.72, cvn(rotq(p.xz * (1.0 / 5.0)) + 2.3, 473u)) * wpo; }
+      sr = mix(sr, M1v.rgb * 0.45, pot * 0.8);
+      sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
+      sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
+    }
     var cc = mix(ss, sr, top);
     // slot floors: soft sand, banked a few metres up the wall base in a ragged drift
     cc = mix(cc, M3v.rgb * (0.82 + 0.2 * gd.x), slot * max(sstep(0.8 + 0.06 * wN, 0.97, fr), sstep(0.2, 0.06, slope) * sstep(0.6, 0.85, fr))); // (the slope term only low in the slot: per texel, it drew the floor's edge as a sawtooth up the wall)
-    // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
-    // side; thicker where sand gathers
-    let jq = p.xz * (1.0 / 11.0);
-    let jc = floor(jq);
-    let ci = i32(jc.x); let cj = i32(jc.y);
-    let jo = vec2f(chf(ci, cj, 605u), chf(ci, cj, 606u)) * 0.7 + 0.15;
-    let jr = (0.1 + 0.11 * chf(ci, cj, 607u)) * 11.0;
-    let jd = length((jq - jc - jo) * 11.0);
-    let jOn = step(chf(ci, cj, 608u), 0.32 * sstep(-0.5, 0.2, cvn(p.xz * (1.0 / 200.0), 474u)) + 0.3 * sandP) * top * (1.0 - slot);
-    let Ls = FR.sun.xz / max(length(FR.sun.xz), 1e-3);
-    let jsd = length((jq - jc - jo) * 11.0 + Ls * jr * 0.9);
-    let jSh = sstep(jr * 1.15, jr * 0.6, jsd) * jOn * bl(2.0 * jr, fp);
-    cc *= 1.0 - 0.45 * jSh;
-    let jun = sstep(jr, jr * 0.75, jd) * jOn * bl(2.0 * jr, fp);
-    cc = mix(cc, vec3f(0.035, 0.05, 0.025), jun);
+    if (top > 0.0) {
+      // juniper: round dark crowns 2-5 m across, one at most per 11 m cell, each with a soft shadow on the sun's far
+      // side; thicker where sand gathers
+      let jq = p.xz * (1.0 / 11.0);
+      let jc = floor(jq);
+      let ci = i32(jc.x); let cj = i32(jc.y);
+      let jo = vec2f(chf(ci, cj, 605u), chf(ci, cj, 606u)) * 0.7 + 0.15;
+      let jr = (0.1 + 0.11 * chf(ci, cj, 607u)) * 11.0;
+      let jd = length((jq - jc - jo) * 11.0);
+      let jOn = step(chf(ci, cj, 608u), 0.32 * sstep(-0.5, 0.2, cvn(p.xz * (1.0 / 200.0), 474u)) + 0.3 * sandP) * top * (1.0 - slot);
+      let Ls = FR.sun.xz / max(length(FR.sun.xz), 1e-3);
+      let jsd = length((jq - jc - jo) * 11.0 + Ls * jr * 0.9);
+      let jSh = sstep(jr * 1.15, jr * 0.6, jsd) * jOn * bl(2.0 * jr, fp);
+      cc *= 1.0 - 0.45 * jSh;
+      let jun = sstep(jr, jr * 0.75, jd) * jOn * bl(2.0 * jr, fp);
+      cc = mix(cc, vec3f(0.035, 0.05, 0.025), jun);
+    }
     alb = mix(alb, cc, wCanyon);
     rough = mix(rough, 0.85, wCanyon);
     // deep in a slot the walls glow with light bounced off the sunlit upper walls (warm, strongest mid-depth)
@@ -1380,7 +1434,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
     if (wtr > 0.0 && fz > 0.01) {
-      let cl = cvn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * cvn(p.xz * (1.0 / 5.0), 484u) * bl(5.0, fp);
+      let cl = cvn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * wvn(p.xz * (1.0 / 5.0), 484u, bl(5.0, fp));
       forest = mix(vec3f(0.06, 0.09, 0.04), vec3f(0.025, 0.04, 0.02), sstep(-0.5, 0.6, cl) * wtr);
       forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, cvn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
@@ -1411,18 +1465,19 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // steep faces
     let wsn = bl(20.0, fp);
     var sR = 0.0; // ragged edge: snow holds in hollows and on ledges at 5-20 m
-    if (wsn > 0.0) { sR = (cvn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * cvn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp) +
-      0.25 * cvn(rotq(p.xz * (1.0 / 2.5)), 609u) * bl(2.5, fp)) * wsn; }
+    if (wsn > 0.0) { sR = (cvn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * wvn(p.xz * (1.0 / 6.0), 450u, bl(6.0, fp)) +
+      0.25 * wvn(rotq(p.xz * (1.0 / 2.5)), 609u, bl(2.5, fp))) * wsn; }
     // (the edge follows the gullies: concavity at two scales, and on the faces a noise stretched down the fall line
     // that draws couloir fingers and bare ribs between them, not the round outline of a broad height noise)
     var sV = 0.0;
     let wsv = bl(28.0, fp) * sstep(0.15, 0.35, slope);
     if (wsv > 0.0) {
-      sV = (vn3d(p * vec3f(1.0 / 28.0, 1.0 / 160.0, 1.0 / 28.0) + vec3f(4.0, 0.0, 9.0)).x +
-        0.5 * vn3d(p * vec3f(1.0 / 9.0, 1.0 / 60.0, 1.0 / 9.0) + vec3f(1.0, 3.0, 7.0)).x * bl(9.0, fp)) * wsv;
+      var s9 = 0.0; let w9 = bl(9.0, fp);
+      if (w9 > 0.0) { s9 = vn3d(p * vec3f(1.0 / 9.0, 1.0 / 60.0, 1.0 / 9.0) + vec3f(1.0, 3.0, 7.0)).x * w9; }
+      sV = (vn3d(p * vec3f(1.0 / 28.0, 1.0 / 160.0, 1.0 / 28.0) + vec3f(4.0, 0.0, 9.0)).x + 0.5 * s9) * wsv;
     }
     // (and the large couloirs and ragged lobes at 45-120 m, which still read from far off and in the coarse bake)
-    let sR45 = cvn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u) * bl(45.0, fp) +
+    let sR45 = wvn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u, bl(45.0, fp)) +
       0.8 * vn3d(p * vec3f(1.0 / 70.0, 1.0 / 320.0, 1.0 / 70.0) + vec3f(2.0, 5.0, 3.0)).x * sstep(0.15, 0.35, slope) +
       0.6 * cvn(rotq(p.xz * (1.0 / 120.0)) + 1.7, 611u);
     // a wide margin of thinning cover, broken by the small-scale noise into a dusting with rock showing through
