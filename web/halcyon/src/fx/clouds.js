@@ -255,7 +255,8 @@ export function draw(ctx, enc, view, marchOnly) {
   p.setPipeline(pMarch);
   p.setBindGroup(0, view.bg0); p.setBindGroup(1, clip.bg); p.setBindGroup(2, bgMarch);
   p.draw(3); p.end();
-  if (counting && !stBusy && (++stFrame & 3) === 0) { enc.copyBufferToBuffer(stBuf, 0, stRead, 0, NST * 4); stBusy = true; pendingRead = 1; }
+  // every 4th frame, and the first (a static shot renders only one)
+  if (counting && !stBusy && ((++stFrame & 3) === 0 || stFrame === 1)) { enc.copyBufferToBuffer(stBuf, 0, stRead, 0, NST * 4); stBusy = true; pendingRead = 1; }
   return wx;
 }
 

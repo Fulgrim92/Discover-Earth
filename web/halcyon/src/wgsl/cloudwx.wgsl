@@ -29,7 +29,7 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
   var tk = 0.0;
   for (var i = 0; i < 4; i++) { if (rw.id[i] >= 0) { tk += rw.w[i] * select(1.0, 0.33, wxKind(rw.id[i]) == 2); } }
   let top = max(c0.y + (c0.z - c0.y) * mix(1.0, tower, c3.y), c0.y + wst * 5200.0 * tk);
-  let base = c0.y - wst * 250.0;
+  let base = c0.y - wst * 100.0; // (a little lower: 250 m put the Fjords' 420 m base into every hill as a brown sheet)
   // orographic lift: cloud gathers on the high ground (the Fjords' low cloud snags on the peaks)
   let h = heightAny(xz);
   cov = max(cov, sstep(c0.y + 60.0, c0.y + 420.0, h) * sstep(0.3, 0.62, cloudField(xz * 1.9 + 900.0, 1.0)) * sstep(0.05, 0.35, c0.x));
@@ -48,7 +48,9 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
   // squalls close the sky in any realm (also on the horizon), denser so the base is dark
   // the cell's edge is eroded by the cloud field (towers and gaps), its core is closed
   let fe = f; // the realm field already evaluated here (a second cloudField per texel cost 0.3 ms)
-  cov = max(cov, sstep(0.05, 0.35, wst * 1.25 - 0.75 * (1.0 - fe)) * mix(0.7, 1.0, fe));
+  // (separate cells round the storm, ~0.6 at most: at 0.7-1 they merged into one solid low deck that ran through the
+  // hills; the tower itself, clouds.wgsl densMain, closes the sky over the cell's heart)
+  cov = max(cov, sstep(0.05, 0.35, wst * 1.25 - 0.75 * (1.0 - fe)) * mix(0.4, 0.62, fe));
   textureStore(outWx, id.xy, vec4f(cov, base, max(top, base + 60.0), c0.w * (1.0 + 1.6 * wst)));
   // the sea's own top and density are normalised by its weight, so the layer does not sag at realm borders
   let sw = max(c1.w, 1e-3);

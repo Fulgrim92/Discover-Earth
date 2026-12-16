@@ -151,12 +151,12 @@ export function skyEncRows() {
   const az = TABLE[Math.max(W_ID[0], 0) * ROWF + F.S0 * 4 + 1] * (Math.PI / 180);
   const r1 = 4500 * (0.45 + 0.55 * E[0]);
   const x1 = IN[1] - Math.sin(az) * (r1 + 600), z1 = IN[3] + Math.cos(az) * (r1 + 600);
-  // 24: a lone shaft far out over the salt, doubled in the mirror, 3.5 km out along the view the encounter was set
-  // in (DIR is the crossing direction, the view is (DIR.z, -DIR.x))
+  // 24: a lone shaft far out over the salt, doubled in the mirror, 7 km out (0.9-1.4 km radius: a column, not a
+  // sky-filling cell) along the view the encounter was set in (DIR is the crossing direction, the view is (DIR.z, -DIR.x))
   find(E_RAINSHAFT);
   const on2 = E[1] >= 0 && E[0] > 0.01;
   const s2 = Math.max(E[1], 0);
-  const x2 = ENC[s2 * 8 + 1] + DIR[s2 * 2 + 1] * 3500, z2 = ENC[s2 * 8 + 3] - DIR[s2 * 2] * 3500, r2 = 1500 + 1300 * E[0];
+  const x2 = ENC[s2 * 8 + 1] + DIR[s2 * 2 + 1] * 7000, z2 = ENC[s2 * 8 + 3] - DIR[s2 * 2] * 7000, r2 = 900 + 500 * E[0];
   // 23: a dry storm on the horizon; its strikes walk along it (every 1.4 s, stepping 900 m along the line of the
   // storm, DIR, back and forth over 8 km), the virga under it
   find(E_DRYSTORM);

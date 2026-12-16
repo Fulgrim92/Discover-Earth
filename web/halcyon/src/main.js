@@ -989,6 +989,8 @@ async function blitShot() {
 async function shotDone() {
   await blitShot();
   if (P.heightcheck) await heightCheck();
+  // steps=1: the cloud march cost of this view (tools/shot.mjs prints it); the last readback may still be in flight
+  if (Q.get('steps') === '1') { clouds.afterSubmit(); await G.queue.onSubmittedWorkDone(); await new Promise((r) => setTimeout(r, 200)); H.cloudSteps = clouds.stepReport(); }
   H.realm = REALM_NAMES[W_NEAR[2]];
   H.ready = true;
 }

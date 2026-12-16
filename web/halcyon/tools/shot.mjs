@@ -76,7 +76,8 @@ async function main() {
     const params = Object.assign({}, spec.defaults || {}, s.params || {}, extra);
     const png = path.join(out, s.name + '.png');
     const r = await capture(browser, params, png, opt('--timeout') ? +opt('--timeout') * 1000 : 600000, crop);
-    if (r.ok) console.log('ok   ' + s.name + '  ' + (r.ms / 1000).toFixed(1) + ' s  ' + png + (r.state && r.state.heightcheck ? '  heightcheck ' + JSON.stringify(r.state.heightcheck) : ''));
+    if (r.ok) console.log('ok   ' + s.name + '  ' + (r.ms / 1000).toFixed(1) + ' s  ' + png + (r.state && r.state.heightcheck ? '  heightcheck ' + JSON.stringify(r.state.heightcheck) : '')
+      + (r.state && r.state.cloudSteps ? '\n     cloud steps per ray ' + JSON.stringify(r.state.cloudSteps.perRay) + ' p50/p90/p99 ' + [r.state.cloudSteps.totalP50, r.state.cloudSteps.totalP90, r.state.cloudSteps.totalP99].join('/') : ''));
     else { failed++; console.log('FAIL ' + s.name + '\n' + r.error); }
   }
   await browser.close();

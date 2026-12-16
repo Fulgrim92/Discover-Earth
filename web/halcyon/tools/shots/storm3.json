@@ -1,0 +1,79 @@
+{
+ "defaults": {
+  "w": 1920,
+  "h": 1080,
+  "t": 20,
+  "hud": 0,
+  "fov": 70,
+  "agl": 1
+ },
+ "shots": [
+  {
+   "name": "wx_home_squall_rainbow",
+   "params": {
+    "realm": 0,
+    "pos": "0,400,0",
+    "yaw": 68,
+    "pitch": 4,
+    "wx": "8340,-3370,3500",
+    "tod": 0.022
+   }
+  },
+  {
+   "name": "wx_home_squall_side",
+   "params": {
+    "realm": 0,
+    "pos": "0,400,0",
+    "yaw": 112,
+    "pitch": 6,
+    "wx": "8340,-3370,3500",
+    "tod": 0.022
+   }
+  },
+  {
+   "name": "wx_home_in_rain",
+   "params": {
+    "realm": 0,
+    "pos": "0,20,0",
+    "yaw": 68,
+    "pitch": 2,
+    "wx": "0,0,4500",
+    "tod": 0.022
+   }
+  },
+  {
+   "name": "wx_painted_virga",
+   "params": {
+    "realm": 1,
+    "pos": "0,300,0",
+    "yaw": 32,
+    "pitch": 6,
+    "wx": "3180,-5090,3000",
+    "tod": 0.022
+   }
+  },
+  {
+   "name": "enc_drystorm_peak",
+   "params": {
+    "realm": 1,
+    "pos": "0,300,0",
+    "yaw": 32,
+    "pitch": 4,
+    "t": 19.64,
+    "enc": "drystorm",
+    "et": 60
+   }
+  },
+  {
+   "name": "enc_rainshaft_peak",
+   "params": {
+    "realm": 2,
+    "pos": "0,6,0",
+    "yaw": 0,
+    "pitch": 2,
+    "enc": "rainshaft",
+    "et": 40
+   }
+  }
+ ]
+}

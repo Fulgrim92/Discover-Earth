@@ -22,6 +22,7 @@
 @group(2) @binding(10) var skC: texture_2d<f32>;
 @group(2) @binding(11) var skO: texture_2d<f32>; // finest: 128 m columns (cloudskip.wgsl csOcc)
 var<private> gSp: f32; // the cumulonimbus share of the sample being shaded (marchSeg -> shade)
+var<private> gSt: f32; // the squall field's storm share at the sample (marchSeg, csColumn -> densMain: its light steps reuse it)
 var<private> cIt: u32; var<private> cD: u32; var<private> cL: u32; var<private> cV: u32; var<private> cP: u32; var<private> cR: u32; var<private> cS: u32; var<private> cSea: u32; var<private> cNP: u32; var<private> cPE: u32;
 
 const BASE_TILE: f32 = 3600.0;  // m per base-noise tile (128 texels, 4 mips)
@@ -57,7 +58,14 @@ fn windOfs() -> vec2f { return CLOUD_WIND * FR.time.x; }
 fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   let cov = w.x;
   if (cov < 0.004 || p.y <= w.y || p.y >= w.z) { return 0.0; }
-  let hf = (p.y - w.y) / (w.z - w.y);
+  // the cells' own layer: a squall thickens the layer to 3-5.6 km round it (cloudwx.wgsl) and raises the coverage;
+  // the cumulus profile, read as a fraction of that thick layer, made every storm-raised cell a solid prism from base
+  // to top with the 2D coverage outline. Near a squall the cells keep a cumulus depth in metres (domes rounded by the
+  // profile); the tower is its own term below. (gSt: the storm share where the march sample is, 0 with no squall
+  // within 16 km; Mirror Salt's own 3.1 km layer is not a storm and keeps its towers.)
+  let thick = w.z - w.y;
+  let hl = mix(thick, min(thick, 1500.0), sstep(0.02, 0.2, gSt) * sstep(1550.0, 1700.0, thick));
+  let hf = sat((p.y - w.y) / hl);
   let ty = y.x;
   // height profile. Cumulus (ty 1): crisp flat base, tops rise with coverage so each cloud is a dome or a tower.
   // Veil / stratus (ty 0): a thin lens in the middle of the layer.
@@ -66,7 +74,7 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   let vh = 0.5 * sqrt(cov);
   let pv = sstep(0.5 - vh, 0.5, hf) * sstep(0.5 + vh, 0.5, hf);
   let prof = mix(pv, pc, sstep(0.2, 0.6, ty));
-  if (prof <= 0.001 && w.z - w.y < 3300.0) { return 0.0; }
+  if (prof <= 0.001 && thick < 3300.0) { return 0.0; }
   let wo = windOfs();
   // veils are sheared flat along the wind; cumulus slightly tall
   let q = vec3f(p.x - wo.x, p.y * mix(2.6, 0.85, ty), (p.z - wo.y) * mix(0.55, 1.0, ty));
@@ -79,12 +87,13 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   // a tower's flanks are not the weather map's outline extruded upward (on its 128 m texels, a tall cumulus was a
   // prism with straight vertical sides): the coverage is read once more at a point pushed ~250 m about by the base
   // noise's low octaves, which change with height, and the lower of the two holds, so lobes are carved into the
-  // flanks and they bulge in and out up the tower. (Main march samples of cumulus only, not the light march or the
-  // storm tower: one 2D fetch.)
+  // flanks and they bulge in and out up the tower; the cells round a storm too (they rose as flat-faced slabs).
+  // (Main march samples of cumulus only, not the light march or the storm tower: one 2D fetch.)
   var covE = cov;
-  if (det > 0.0 && pk > 0.0 && w.z - w.y < 3300.0) {
+  let spE = sstep(3300.0, 3900.0, thick); // (the storm tower's own outline is the squall field, below)
+  if (det > 0.0 && pk > 0.0 && spE < 1.0) {
     let wpo = p.xz + (vec2f(n.g, n.a) - 0.5) * 560.0;
-    covE = mix(cov, min(cov, wxAt(wpo).x), pk);
+    covE = mix(cov, min(cov, wxAt(wpo).x), pk * (1.0 - spE));
   }
   var ce = min(covE, 0.78) * (1.0 - 0.8 * ty * pow(hf, 1.5));
   // and their sides billow: toward the cell's edge (coverage under ~0.7) the coverage is eaten by the base noise's
@@ -115,18 +124,19 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
     let cn = wxCell(wp);
     // narrow in the middle, wide in the anvil, a little wider at the base
     let need = mix(0.8, 0.64, anvil) + 0.03 * sstep(0.3, 0.7, hs) - 0.05 * sstep(0.12, 0.0, hs);
-    // a dark ragged base: lobes up to ~350 m deep eaten out of it from below (no ruler-straight lower edge); the
-    // rain under it hides where it ends
-    let bz = 0.012 + 0.06 * sat(0.5 + (low - 0.5) * 0.8 + (bn.b - 0.5) * 1.3);
-    let core = sstep(need - 0.04, need + 0.14, cn) * sstep(bz - 0.012, bz + 0.012, hs) * sstep(1.0, 0.96, hs) * mix(1.0, 0.75, anvil) * sp;
-    // the ordinary cells round the storm keep a cumulus height (~1.6 km): in the 5.4 km layer they rose as white
-    // flat-bottomed prisms beside the tower
-    c *= 1.0 - sp * sstep(0.18, 0.3, hs);
+    // a nearly level base (as photographed under squall lines), ragged by ~150 m with a soft lower edge (no
+    // ruler-straight line); the rain under it hides where it ends
+    let bz = 0.016 + 0.028 * sat(0.5 + (low - 0.5) * 0.8 + (bn.b - 0.5) * 1.3);
+    // (the tower's shell thins over a wider band of the field than before, sstep(need - 0.1, need + 0.16): its
+    // edge is a soft, see-through fringe, not the speckle a hard edge dithers into on long steps)
+    let core = sstep(need - 0.1, need + 0.16, cn) * sstep(bz - 0.016, bz + 0.024, hs) * sstep(1.0, 0.96, hs) * mix(1.0, 0.75, anvil) * sp;
     c = max(c, core * min(cov + 0.2, 1.0));
   }
   if (c > 0.0 && det > 0.0) {
     let tm = FR.time.x;
-    let dq = (q + vec3f(tm * 1.5, -tm * 0.9, tm * 0.6)) * (1.0 / DET_TILE);
+    // a storm's edges are carved at 2.5x the scale: the fine erosion is undersampled by the long steps through a
+    // 5 km tower and dithered into pixel speckle
+    let dq = (q + vec3f(tm * 1.5, -tm * 0.9, tm * 0.6)) * (mix(1.0, 0.4, sp) / DET_TILE);
     let dn = textureSampleLevel(detT, repS, dq, 0.0).rgb;
     var hfb = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
     if (det > 1.5) { // close up: a finer octave so near cloud edges keep their curls
@@ -144,8 +154,12 @@ fn densMain(p: vec3f, w: vec4f, y: vec4f, lod: f32, det: f32) -> f32 {
   // starting opaque at a cut-out outline. The core keeps its density: only the shell (ck < 0.7) is thinned, ~cubic
   // at the outline.
   let ck = c * mix(1.3, 5.0, ty * ty);
+  // (not the storm tower: its eroded core in partial density dithered into dark speckle on the long steps)
   c = sat(ck) * mix(1.0, sstep(0.0, 0.7, ck), sstep(0.5, 0.9, ty) * (1.0 - sp));
-  return c * w.w;
+  // a storm cell is denser than fair-weather cumulus (water and ice loads of several g/m3): opaque whatever the
+  // realm's own cloud density (the Painted dry storm read translucent at its 0.35). (Not 2.2x: at that density the
+  // jittered first light step alone swung the light by e^3 from pixel to pixel, a speckled column.)
+  return c * mix(w.w, max(w.w, 1.0) * 1.3, sp);
 }
 
 // ---- cloud sea (low flat layer) density ----
@@ -214,7 +228,7 @@ fn lightOD(p: vec3f, L: vec3f, sea: bool, n: i32, jit: f32) -> f32 {
 
 // march state; the sample budget (dense samples nd, iterations it) is shared by the sea and the main layer, so a ray
 // through both costs no more than one through either (the worst case was 2x before: the p99 spikes)
-struct MS { scat: vec3f, T: f32, tw: f32, ww: f32, nd: i32, it: i32, cap: i32 }
+struct MS { scat: vec3f, T: f32, tw: f32, ww: f32, sw: f32, nd: i32, it: i32, cap: i32 } // sw: storm share (opacity-weighted)
 // cost ablation: off=clouds, off=water (the mirror march), off=veil (common.wgsl OFF_*)
 // stop once the clouds in front are this opaque (what is left behind would add < 3%)
 const T_MIN: f32 = 0.03;
@@ -284,15 +298,38 @@ fn shade(p: vec3f, d: vec3f, hf: f32, od: f32, dens: f32, sea: bool) -> vec3f {
     amb = mix(amb * vec3f(0.62, 0.9, 0.7), amb, sat(hf));
     sunK = mix(0.25, 5.0, h2);
   }
-  // squalls (held in the cloud-shadow map as occlusion above 0.9; ordinary cloud stops at 0.88): the tower above
-  // takes the sky light from its own base, which goes dark grey while the sunlit top stays white
-  // far squalls lie outside the map: the tower itself (gSp, from the layer's thickness) darkens its lower half too,
-  // so the base stays dark grey with the sun behind the viewer
-  let cq = csmUV(p.xz);
-  var sq = select(0.0, gSp, !sea);
-  if (!sea && csmIn(cq)) { sq = max(sq, sstep(0.885, 0.95, csmS(cq).x)); }
-  amb *= mix(1.0, mix(0.16, 0.85, sat(hf * 1.5)), sq);
-  s *= mix(1.0, mix(0.3, 1.0, sat(hf * 2.2)), select(0.0, gSp, !sea));
+  // Storms, lit physically (no grading): a cumulonimbus is kilometres of cloud with several g/m3 of water. Its sunlit
+  // top and flanks come from the light march like any cloud; its base and deep interior are dark because little light
+  // gets through that much cloud. Sky light from above reaches a point in the tower through the column over it:
+  // two-stream diffuse transmittance 1 / (1 + 0.75 (1 - g) tau), g 0.85, with tau the column's optical depth (density
+  // ~1.2 mean over the storm's 5.4 km layer). From the side and below only the horizon sky under the base and the
+  // ground in the storm's shadow light it, so a base reads dark blue-grey from the sky's own colour, the deep core
+  // darker, the anvil white. The sun's light that diffuses through the tower (beyond what the octaves above reach) is
+  // neutral grey: the same transmittance of the light march's optical depth.
+  let gs = select(gSp, 0.0, sea);
+  if (gs > 0.0) {
+    let tauUp = (1.0 - sat(hf)) * 5400.0 * EXT * 1.2;
+    let tUp = 1.0 / (1.0 + 0.1125 * tauUp);
+    // (the horizon under the base is the more distant the deeper under the cell: gSt, the squall field there)
+    // (the whole horizon round the cell, not the sunward glow: between the horizon and the zenith colour)
+    let side = mix(gCL.hor, gCL.zen, 0.4) * 0.16 * mix(1.0, 0.4, gSt) + gCL.night * 0.5;
+    amb = mix(amb, top * tUp + side, gs);
+    // (the light march resolves ~2 km toward the sun; the rest of the slant path out through the tower above,
+    // (5.4 km (1 - hf) - 2 km L.y) / L.y, is added at the storm's mean density: a low sun's path is long)
+    let tauS = od + max(5400.0 * (1.0 - sat(hf)) - 2000.0 * L.y, 0.0) / max(L.y, 0.1) * EXT * 1.2;
+    s += gs * 0.3 * PI * hg(mu, 0.3) / (1.0 + 0.1125 * tauS);
+  }
+  // cloud in a storm's shadow beyond what the light march (~2 km) sees: the squall field where the sun ray from this
+  // sample reaches the top of the tower (5.4 km over the layer base); a sample on the sunward flank sees open sky
+  // there, scud under the base or the far flank of the tower sees the anvil. (Was the cloud-shadow map straight
+  // above the sample: it took the sun off the sunlit lower flanks of the tower itself, a dark speckled column.)
+  if (!sea && FR.wxp.w != 0.0 && gSt > 0.0) {
+    let ly = max(L.y, 0.05);
+    let xt = p.xz + L.xz * (max(CU.slab.x + 5400.0 - p.y, 0.0) / ly);
+    let sm = wxStorm(wxCell(xt)) * (1.0 - sstep(0.3, 0.75, hf)) * (1.0 - gs); // (the tower's own flanks: its light march)
+    s *= 1.0 - 0.92 * sm;
+    amb *= 1.0 - 0.5 * sm;
+  }
   // aurora light on night clouds
   amb += vec3f(0.05, 0.4, 0.2) * gCL.aur * 0.08;
   // lightning (weather.js schedule): the cloud lit from inside around the strike, bluish white
@@ -390,6 +427,9 @@ fn skipCols(ro: vec3f, d: vec3f, t: f32, t1: f32, sea: bool, known: f32) -> f32 
     let y = textureLoad(wyT, id, 0);
     let xz = CU.win.xy + (vec2f(q) + 0.5) * CU.win.z;
     let wr = vec4f(min(w.x * 1.6 + 0.1, 1.0), w.y, w.z, max(w.w, 1e-3));
+    // (the same cumulus-depth cap as the march: the same density function)
+    gSt = 0.0;
+    if (FR.wxp.w != 0.0 && w.z - w.y > 1550.0) { gSt = wxStorm(wxCell(xz)); }
     for (var k = 0; k < 8; k++) {
       let h = mix(w.y, w.z, (f32(k) + 0.5) / 8.0);
       m = max(m, densMain(vec3f(xz.x, h, xz.y), wr, y, 2.0, 0.0));
@@ -447,7 +487,11 @@ fn marchSeg(ro: vec3f, d: vec3f, t0: f32, t1: f32, n: i32, jit: f32, sea: bool, 
       let w = wxAt(p.xz);
       possible = w.x > 0.004 && p.y > w.y - 30.0 && p.y < w.z + 30.0;
       if (possible) {
-        gSp = sstep(3300.0, 5400.0, w.z - w.y);
+        // shading share: full early in the thickness ramp (the core exists, density-boosted, from 3.3 km on; at the
+        // storm's rim a share that followed the ramp left its lower lobes sunlit white)
+        gSp = sstep(3300.0, 3900.0, w.z - w.y);
+        gSt = 0.0;
+        if (FR.wxp.w != 0.0 && w.z - w.y > 1550.0) { gSt = wxStorm(wxCell(p.xz)); }
         dens = densMain(p, w, y, lod, det) * EXT;
         hf = (p.y - w.y) / max(w.z - w.y, 1.0);
       }
@@ -471,7 +515,7 @@ fn marchSeg(ro: vec3f, d: vec3f, t0: f32, t1: f32, n: i32, jit: f32, sea: bool, 
       let ddt = min(dt, t1 - t);
       let a = 1.0 - exp(-dens * ddt);
       (*ms).scat += (*ms).T * Ls * a;
-      (*ms).tw += (*ms).T * a * t; (*ms).ww += (*ms).T * a;
+      (*ms).tw += (*ms).T * a * t; (*ms).ww += (*ms).T * a; (*ms).sw += (*ms).T * a * select(gSp, 0.0, sea);
       (*ms).T *= 1.0 - a;
     } else {
       empty++; if (!possible) { cNP++; } else if (!sea) { cPE++; }
@@ -502,7 +546,7 @@ fn slab(ro: vec3f, d: vec3f, y0: f32, y1: f32, tmax: f32) -> vec2f {
 fn marchAll(ro: vec3f, d: vec3f, tmax: f32, n: i32, nl: i32, jit: f32) -> vec4f {
   var ms: MS;
   gCLok = false;
-  ms.scat = vec3f(0.0); ms.T = 1.0; ms.tw = 0.0; ms.ww = 0.0; ms.nd = 0; ms.it = 0; ms.cap = n;
+  ms.scat = vec3f(0.0); ms.T = 1.0; ms.tw = 0.0; ms.ww = 0.0; ms.sw = 0.0; ms.nd = 0; ms.it = 0; ms.cap = n;
   // a nearly transparent deck (Aurora Ice's veil of cloud) never turns a ray opaque: it would spend the whole budget
   // on clouds that barely show, so the budget follows the camera realm's cloud opacity
   ms.cap = max(i32(f32(n) * mix(0.45, 1.0, sstep(0.03, 0.4, rowv(C0).w))), 8);
@@ -523,10 +567,18 @@ fn marchAll(ro: vec3f, d: vec3f, tmax: f32, n: i32, nl: i32, jit: f32) -> vec4f 
   if (op < 1e-4) { return vec4f(0.0); }
   // aerial perspective at the opacity-weighted depth of the clouds
   let tm = ms.tw / max(ms.ww, 1e-6);
-  var c = applyFog(ms.scat / op, ro, d, tm);
+  let raw = ms.scat / op;
+  var c = applyFog(raw, ro, d, tm);
   // far clouds (often a neighbour realm's weather) melt into the sky colour behind them: no hard cut-outs or
   // foreign colours on the horizon; they still hide the stars and aurora behind them
-  c = mix(c, skyBase(d), 0.75 * sstep(6000.0, 22000.0, tm));
+  // (not a storm: a cumulonimbus 10-20 km off is a dense wall that stands out of the haze in photographs; its
+  // aerial perspective above is all it takes, no further melt)
+  let ss = ms.sw / max(ms.ww, 1e-6);
+  // the air under and around a storm lies in its shadow and scatters little sunlight: applyFog's in-scatter assumes
+  // sunlit air, so storm cloud keeps half of it (an extinction-only haze would be the physical limit; with the full
+  // sunlit-air haze a storm 5 km off read as a pale translucent sheet). No colour or luma pull: its own light only.
+  c = mix(c, mix(raw, c, 0.5), ss);
+  c = mix(c, skyBase(d), 0.75 * sstep(6000.0, 22000.0, tm) * (1.0 - 0.75 * ss));
   return vec4f(c * op, op);
 }
 
@@ -587,7 +639,15 @@ struct CF { @location(0) front: vec4f, @location(1) refl: vec4f, @location(2) di
       // Elsewhere (reflectance a few per cent off the open water) the short march stays.
       let mrr = sstep(0.3, 0.5, rowv(W2).w);
       let nm = i32(mix(CU.q.w, CU.q.x * 0.8, mrr));
-      if (wr > 0.12) { o.refl = marchAll(P, R, 1e9, nm, select(max(nl - 2, 2), nl, mrr > 0.5), jit); }
+      if (wr > 0.12) {
+        o.refl = marchAll(P, R, 1e9, nm, select(max(nl - 2, 2), nl, mrr > 0.5), jit);
+        // a mirror realm doubles the rain shafts too: the precipitation along the mirrored ray, in front of the
+        // mirrored clouds (only with a squall within 16 km: precipMarch returns at once otherwise)
+        if (mrr > 0.5) {
+          let pm = precipMarch(P, R, 1e9, jit);
+          o.refl = vec4f(pm.rgb + o.refl.rgb * (1.0 - pm.a), 1.0 - (1.0 - pm.a) * (1.0 - o.refl.a));
+        }
+      }
       cR = cIt; cIt = 0u;
     }
   }
@@ -720,8 +780,8 @@ fn rainbow(d: vec3f, L: vec3f) -> vec3f {
   if (a < 36.0 || a > 56.0) { return vec3f(0.0); }
   // red outside on the primary, inside on the secondary (dispersion of water, ~1.7 degrees across the bow)
   let p = vec3f(bowBand(a, 42.3, 0.75), bowBand(a, 41.4, 0.75), bowBand(a, 40.6, 0.75));
-  let s = vec3f(bowBand(a, 50.2, 1.1), bowBand(a, 51.1, 1.1), bowBand(a, 52.0, 1.1)) * 0.38;
-  // the darker sky between the bows (Alexander's band) is left to the rain's own shading
+  let s = vec3f(bowBand(a, 50.2, 1.1), bowBand(a, 51.1, 1.1), bowBand(a, 52.0, 1.1)) * 0.2;
+  // (the darker sky between the bows, Alexander's band, darkens the rain's own light in precipMarch)
   return p + s;
 }
 fn precipMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
@@ -741,17 +801,22 @@ fn precipMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
     smax = max(smax, sk); sw += sk; stw += sk * tk;
   }
   // a pinned cell (a lone shaft far out) can sit between the probes: probe where the ray passes closest to it too
+  var tpin = -1.0;
   if (FR.wxp.z > 0.0) {
     let hl2 = max(dot(d.xz, d.xz), 1e-6);
     let tk = clamp(dot(FR.wxp.xy - ro.xz, d.xz) / hl2, 0.0, tEnd);
     let sk = wxStorm(wxCell(ro.xz + d.xz * tk));
     cP++;
     smax = max(smax, sk); sw += sk * 2.0; stw += sk * 2.0 * tk;
+    // a narrow pinned cell (a lone shaft, the dry storm) is marched round where the ray passes it: the probe mean
+    // shifted from row to row (the probes sit at fractions of a pitch-dependent tEnd) and cut its side into steps
+    if (FR.wxp.z < 3500.0 && sk > 0.0) { tpin = tk; }
   }
   if (smax < 0.02) { return vec4f(0.0); }
-  let tb = stw / sw;
-  // what falls here: the realm at the squall the ray meets (one blend per ray)
-  let rw = realmWeights(ro.xz + d.xz * tb);
+  let tb = select(stw / sw, tpin, tpin >= 0.0);
+  // what falls here: the realm at the squall the ray meets (one blend per ray); a pinned encounter's cell is the
+  // camera realm's weather (the dry storm's rays that crossed into the neighbour realm switched to its snow)
+  let rw = realmWeights(select(ro.xz + d.xz * tb, ro.xz, tpin >= 0.0));
   var amt = 0.0; var kind = 0; var kw = 0.0;
   for (var i = 0; i < 4; i++) {
     if (rw.id[i] < 0) { continue; }
@@ -761,18 +826,30 @@ fn precipMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
   let tm = FR.time.x;
   let L = FR.sun.xyz;
   let sc = sunCol();
+  let sunUp = sstep(0.0, 0.04, L.y);
+  let hor = rowv(S3).rgb * rowv(S3).w;
   let amb = mix(rowv(S3).rgb, rowv(S2).rgb, 0.5) * rowv(S3).w;
+  let mu = dot(d, L);
   // bows belong to rain: the squall's realm and the camera's (no bow hanging over Painted virga or Lumen spores)
   var bow = select(vec3f(0.0), rainbow(d, L), (kind == 0) && FR.wx.w < 0.5 && L.y > 0.0);
   // by moonlight the bow is real but the eye sees it colourless and faint (a moonbow)
   let sunShare = sstep(-0.035, 0.06, sunDirFrom(rowv(S0), FR.sun.w).y);
   bow = mix(vec3f(luma(bow)) * 0.35, bow, sunShare);
+  // Alexander's band: between the bows the drops send no light back toward the eye (none of the reflected light
+  // leaves at 42-51 degrees), so the rain there reads darker; inside the primary it is a little brighter
+  let aB = degrees(acos(clamp(-mu, -1.0, 1.0)));
+  let alex = 1.0 + (0.18 * sstep(30.0, 41.0, aB) * sstep(42.5, 41.5, aB) - 0.3 * sstep(42.3, 43.5, aB) * sstep(51.0, 49.8, aB)) * sunShare * sunUp * select(0.0, 1.0, kind == 0);
+  // the drops' phase function (mm drops: a strong diffraction peak forward, g ~0.85, plus a weak isotropic part
+  // from refraction): rain against the light is bright, a shaft with the sun behind the viewer is grey
+  let ph = 0.6 * hg(mu, 0.85) + 0.03;
+  // where the sun ray from a drop crosses the cloud base (metres sideways per metre of rise)
+  let ly = max(L.y, 0.03);
   let fall = select(select(select(9.0, 7.0, kind == 1), 1.2, kind == 2), 0.5, kind == 3);
   // march a window around the squall the probes found, in even steps: on u^2 steps the far segments were kilometres
   // long, a curtain was hit or missed per pixel and the low-res dither showed as a mesh
   let N = 12;
   let wa = max(tb - 4500.0, 0.0); let wb = min(tb + 4500.0, tEnd);
-  var T = 1.0; var acc = vec3f(0.0);
+  var T = 1.0; var acc = vec3f(0.0); var bw = 0.0;
   var t0 = wa;
   for (var i = 0; i < N; i++) {
     let t1 = mix(wa, wb, f32(i + 1) / f32(N));
@@ -781,42 +858,50 @@ fn precipMarch(ro: vec3f, d: vec3f, tmax: f32, jit: f32) -> vec4f {
     let st = wxStorm(wn);
     cP++;
     if (st > 0.01) {
-      // the rain itself thickens toward the cell's heart over most of its radius: soft-sided shafts, no wall
-      let sr = sstep(0.4, 0.95, wn);
       let w = wxAt(p.xz);
       let base = w.y;
       if (p.y < base) {
-        // falling streaks and shafts: vertical structure moving down, broken into curtains
-        // curtains lean with the wind shear and wander with height (not vertical bars)
+        // the rain thickens toward the cell's heart over most of its radius (soft-sided shafts, no wall), and the
+        // shaft tapers toward the ground (the heaviest rain falls from the heart); not virga, which never lands
+        let tp = select(sat((base - p.y) * (1.0 / 2500.0)), 0.0, kind == 1);
+        let sr = sstep(0.45 + 0.1 * tp, 0.96 + 0.01 * tp, wn);
+        // falling streaks and shafts: curtains lean with the wind shear and wander with height (not vertical bars)
         let sh = p.xz + CLOUD_WIND * (base - p.y) * 0.35;
         let cur = sstep(-0.45, 0.45, vn(sh * (1.0 / 700.0) + vec2f(tm * 0.002, p.y * (1.0 / 1400.0)), 760u));
         // one jittered sample per long segment: keep the structure broad, or it turns into dither the upsample cannot
         // resolve (fine streaks are composite.wgsl rainNear's job)
         let stk = 0.78 + 0.22 * vn(vec2f((p.x + p.z * 0.7) * (1.0 / 160.0), (p.y + tm * fall * 6.0) * (1.0 / 900.0)), 761u);
-        // virga evaporates on the way down; snow and spores thin out towards the ground less
-        // grows out of the base over 300 m (no hard top line where the base is thin)
-        var fade = (sstep(base - 2600.0, base - 300.0, p.y) * 0.6 + 0.4) * sstep(base, base - 300.0, p.y);
+        // virga evaporates on the way down; rain grows out of the base over 300 m (no hard top line)
+        var fade = (sstep(base - 2600.0, base - 300.0, p.y) * 0.3 + 0.7) * sstep(base, base - 300.0, p.y);
         if (kind == 1) { fade = sstep(base - 900.0, base - 150.0, p.y); }
-        let dn = 0.0011 * sr * amt * cur * stk * fade * select(1.0, 1.3, kind == 2);
+        // heavy rain: ~1-2 km visibility in the heart (extinction ~2e-3 per m), thinner between the curtains
+        let dn = 0.0024 * sr * amt * (0.3 + 0.7 * cur) * stk * fade * select(1.0, 1.3, kind == 2);
         let a = 1.0 - exp(-dn * (t1 - t0));
-        // the bow is scattered by every drop on the line of sight, the thin rain between the curtains too: its
-        // brightness follows the depth of rain behind it, so it runs along the whole arc wherever rain falls in the sun
-        let ab = 1.0 - exp(-0.0011 * sr * amt * (0.45 + 0.55 * cur) * fade * (t1 - t0));
-        // lit by the sky, and by the sun where it gets under the cloud (forward scattering)
-        let sv = cloudShadowF(p, L, rowv(C0), rowv(C1), rowv(C2), rowv(C3)) * sstep(0.0, 0.04, L.y);
-        // under the tower little sky light reaches the rain: the curtain reads darker than the open sky
-        var lit = amb * select(0.75, 1.0, kind == 2) * (1.0 - select(0.75, 0.35, kind >= 2) * st) + sc * sv * (0.08 + 0.5 * hg(dot(d, L), 0.7));
-        // the sun reaches the rain under the edge of the tower from the side: the bow keeps part of it in the shadow
-        acc += T * sc * mix(0.45, 1.0, sv) * sstep(0.0, 0.04, L.y) * bow * 1.4 * ab;
+        // the bow is scattered by every drop on the line of sight, the thin rain between the curtains too (over the
+        // cell's whole wet footprint: the arc stays continuous, faint at the edges)
+        let ab = 1.0 - exp(-0.0011 * mix(0.3, 1.0, sr) * sstep(0.12, 0.75, wn) * amt * (0.45 + 0.55 * cur) * fade * (t1 - t0));
+        // sun on the drop: in the storm's own shadow where its ray toward the sun meets the storm at the base
+        // (the squall field itself: smooth, no cloud-shadow-map texels hanging under the base as lit blocks); a low
+        // sun gets under the base from the side and lights the shafts
+        let xb = p.xz + L.xz * ((base - p.y) / ly);
+        let sv = (1.0 - 0.97 * wxStorm(wxCell(xb))) * sunUp;
+        // sky light: under the tower the sky above is the storm, only the horizon sky under the base reaches the rain
+        // (half the sphere for a snow shower or spores, low decks; under a tower ~5 km across and 1 km up only the
+        // band within ~12 degrees of the horizon, a tenth of the sphere, and the dim ground in its shadow)
+        var lit = mix(amb, hor * select(0.15, 0.45, kind >= 2), st) + sc * sv * ph;
+        bw = max(bw, T * sv * (1.0 - exp(-ab * 12.0))); // (a bow only where the sun reaches the drops)
         if (kind == 3) { lit += rowv(S7).rgb * (0.4 + rowv(S7).w * 4.0); } // spores glow
         if (kind == 1) { lit *= vec3f(1.05, 0.92, 0.95); }                // virga takes the dust's tint
-        acc += T * lit * a; T *= 1.0 - a;
+        acc += T * lit * alex * a; T *= 1.0 - a;
       }
     }
     t0 = t1;
   }
-  // rain and snow scatter the light behind them forward as much as they block it: the curtain dims what is behind it
-  // only a little by day (grey shafts against a bright sky) and not at all by night (no dark slashes over the stars)
+  // one bow per ray: as soon as there is rain on the line of sight it shows, evenly faint, not by its depth
+  acc += sc * sunUp * bow * 0.35 * bw;
+  // mm drops scatter half the light they intercept into the diffraction peak, within a degree of its path: a curtain
+  // dims what is behind it by about half its optical depth by day, and not at all by night (no dark slashes over the
+  // stars)
   let hide = mix(0.12, 0.6, sstep(-0.04, 0.15, L.y));
   return vec4f(acc, (1.0 - T) * hide);
 }

@@ -1,0 +1,11 @@
+{
+  "defaults": { "w": 1920, "h": 1080, "t": 20, "hud": 0, "fov": 62 },
+  "shots": [
+    { "name": "alpine_front_high", "params": { "realm": 8, "pos": "0,1750,2500", "yaw": 0, "pitch": -18 } },
+    { "name": "alpine_front_snow", "params": { "realm": 8, "pos": "0,1750,2500", "yaw": 15, "pitch": -24, "fov": 34 } },
+    { "name": "alpine_side_snow",  "params": { "realm": 8, "pos": "0,1750,2500", "yaw": 300, "pitch": -16, "fov": 40 } },
+    { "name": "mirror_cumulus",    "params": { "realm": 2, "pos": "0,1.7,0", "yaw": 110, "pitch": 3 } },
+    { "name": "mirror_cumulus_fl", "params": { "realm": 2, "pos": "0,1.7,0", "yaw": 250, "pitch": 4 } },
+    { "name": "mirror_high",       "params": { "realm": 2, "pos": "0,320,0", "yaw": 70, "pitch": -14 } }
+  ]
+}

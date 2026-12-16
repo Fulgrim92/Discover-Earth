@@ -113,10 +113,19 @@ wind relief (drifts across the wind, sastrugi, spindrift flutes down steep faces
 the grooves), and its terminator softens into a blue-white band (light walks through the grains and loses red).
 Slot canyon beds are cross-bedded in short dipping sets: level beds running the length of a slot converged on the
 vanishing point as rays. Cloud march jitter is hashed white noise (no interleaved-gradient lattice without a
-temporal filter), and the clouds in a mirror are filtered over a wider, rotated ring.
+temporal filter), and the clouds in a mirror are filtered over a wider, rotated ring. (2026-12-16: a cumulus's outer shell thins out over
+its last tens of metres, so edges are see-through and pass light; tower flanks are carved by a second coverage read
+pushed about by the base noise, not the weather texels extruded; Mirror Salt's mirror march runs on 0.8 of the front
+budget and keeps more of its sharpness. Storms are lit physically, with no grade: sky light reaches a point in the tower
+through the column above it by two-stream diffuse transmittance, the base sees only the horizon under it, the sun's
+light diffuses through as neutral grey; rain is lit by that horizon band and by the sun through the drops' forward
+peak where the sun ray clears the storm at its base, and a mirror realm doubles the shafts.)
 Snow holds on the rock's own shelves (where the mesh plus its fracture facets turn flatter than ~50 deg), not on
 height bands laid over the face; mountain snow in summer is firn of albedo ~0.6-0.8 with grit streaks, and Alpine
-exposes 0.3 EV lower so a sunlit snowfield sits below the tone curve's shoulder. Ash beds in the Home basalt are
+exposes 0.3 EV lower so a sunlit snowfield sits below the tone curve's shoulder. Snow light is not Lambert (2026-12-16):
+Kokhanovsky's snow reflectance gives the forward sheen against a low sun and a slight darkening seen at grazing angles
+with the sun behind; micro-shadows of the grains show (blue-filled) away from the sun's direction; drifts, sastrugi and
+the firn's own tone are drawn per pixel so a front-lit field is not one white sheet. Ash beds in the Home basalt are
 recesses (a tread lit from above, a dark overhang), the mirrored land is lit with its baked shadow, and the swash
 lace needs swell that reaches the shore.
 
