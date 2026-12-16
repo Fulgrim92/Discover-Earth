@@ -69,6 +69,17 @@ fn cvnd(p: vec2f, s: u32) -> vec3f { gCost += 1.0; return vnoised(p, s); }
 fn cvn(p: vec2f, s: u32) -> f32 { gCost += 1.0; return vnoised(p, s).x; }
 fn chf(x: i32, y: i32, s: u32) -> f32 { gCost += 0.22; return hf(x, y, s); }
 fn cfbm2(p: vec2f, s: u32) -> f32 { gCost += 2.0; return fbm(p, 2, s); }
+// cvn(vec2f(x, f32(row)), s) for an integral row: there u.y = 0, so only the two corners of that row count (the same
+// number; half the hashes)
+fn cvnRow(x: f32, row: i32, s: u32) -> f32 {
+  gCost += 0.5;
+  let i = floor(x); let f = x - i;
+  let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let x0 = u32(i32(i)) * HK1; let yk = (u32(row) * HK2) ^ (s * HK3);
+  let a = hfFin(x0 ^ yk) * 2.0 - 1.0;
+  let b = hfFin((x0 + HK1) ^ yk) * 2.0 - 1.0;
+  return a + (b - a) * u;
+}
 // a noise term under a weight (band limit, mask): w x noise, not evaluated where w is 0 (same value)
 fn wvn(p: vec2f, s: u32, w: f32) -> f32 { if (w <= 0.0) { return 0.0; } return cvn(p, s) * w; }
 
@@ -95,7 +106,7 @@ fn vn3d(p: vec3f) -> vec4f {
 // rounded square tiles on flat faces (zero-contours of axis-aligned value noise), a jigsaw on lit pillar walls
 const RQ1 = mat3x3f(0.6667, 0.6667, -0.3333, -0.3333, 0.6667, 0.6667, 0.6667, -0.3333, 0.6667);
 const RQ2 = mat3x3f(0.36, 0.48, -0.8, -0.8, 0.6, 0.0, 0.48, 0.64, 0.6);
-fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
+fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32, fine: bool) -> vec4f {
   var a = 1.0; var g = vec3f(0.0);
   // mid-scale fracture at 30 m and 10 m: ridged facets. A height of 1 - |n| has a sharp crease where the noise
   // crosses zero, so the slope flips across it: blocky, fractured faces with lit and shaded planes and dark joints
@@ -127,6 +138,7 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
     g += sign(m.x) * m.yzw * (0.6 * inC * cr * w0);
     a -= inC * 0.45 * cr * w0;
   }
+  if (fine) {
   let l1 = 0.42 * sc; let w1 = bl(l1, fp);
   if (w1 > 0.0) {
     let n0 = vn3d(RQ2 * (p / l1));
@@ -141,7 +153,28 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
     g += n.yzw * (0.07 * w2);
     a += n.x * 0.08 * w2;
   }
+  }
   return vec4f(a, g);
+}
+// Stone Forest walls (slope >= 0.75, a pure Stone pixel): the coarse fracture, lumps and cracks of rockDetail in 3D,
+// the two fine grain octaves (1.1 m and 0.3 m at the pillars' scale 1.6) as 2D noise in the wall's own plane (u along
+// the contour, h up, stretched like the 3D pattern): on a vertical face that is the same grain, from a 2D noise each
+// (1 unit) instead of a 3D one (2.2). tg: the contour tangent (xz). p is the stretched point rockDetail takes.
+fn rockStoneWall(p: vec3f, fp: f32, u: f32, tg: vec2f) -> vec4f {
+  var r = rockDetail(p, fp, 1.6, 0.6, false);
+  let l1 = 0.42 * 1.6; let w1 = bl(l1, fp);
+  if (w1 > 0.0) {
+    let n = cvnd(rotq(vec2f(u, p.y) * (1.0 / l1)) + vec2f(2.3, 8.1), 296u);
+    let gq = rotT(n.yz);
+    r += vec4f(n.x * 0.12, vec3f(tg.x * gq.x, gq.y, tg.y * gq.x) * 0.09) * w1;
+  }
+  let l2 = 0.11 * 1.6; let w2 = bl(l2, fp);
+  if (w2 > 0.0) {
+    let n = cvnd(rotq(rotq(vec2f(u, p.y) * (1.0 / l2))) + vec2f(5.0, 3.0), 297u);
+    let gq = rotT(rotT(n.yz));
+    r += vec4f(n.x * 0.08, vec3f(tg.x * gq.x, gq.y, tg.y * gq.x) * 0.07) * w2;
+  }
+  return r;
 }
 
 // ground surface (soil, turf): 2D bumps in xz, band-limited. Returns (height-ish value, dH/dx, dH/dz, 0)
@@ -597,7 +630,10 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let M0v = bfx(rwm, M0); let M1v = bfx(rwm, M1); let M2v = bfx(rwm, M2); let M3v = bfx(rwm, M3); let T3v = bfx(rwm, T3);
   // ---- base: grass / soil / scree / rock, height-blended ----
   var gd = vec4f(0.0);
-  if (!isOff(OFF_TDETAIL)) { gd = groundDetail(p.xz, fp); }
+  // a Stone Forest wall (pure Stone, wall weight 1 below) has no ground cover: the 2D turf bumps there only streaked
+  // the face down the fall line (the floor colour they also tone is mixed out by the wall)
+  let stoneWall = M4v.z > 0.99 && slope >= 0.75;
+  if (!isOff(OFF_TDETAIL) && !stoneWall) { gd = groundDetail(p.xz, fp); }
   dg += vec3f(gd.y, 0.0, gd.z);
   var rd = vec4f(1.0, 0.0, 0.0, 0.0);
   let rockMask = clamp(sstep(0.2, 0.42, slope + 0.1 * nM) + sstep(-0.05, -0.25, conc) * sstep(0.08, 0.2, slope) * 0.8, 0.0, 1.0);
@@ -619,10 +655,11 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     (wHome > 0.01 && h < 2.6) || (wIce > 0.01 && h > 8.0) || (wAlp > 0.01 && slope + 0.06 * nM > 0.42) ||
     (wHome > 0.01 && (wAlp > 0.01 || wAtoll > 0.01)); // (Home's outcrops raise rockW later: Alpine, Atoll read it)
   if ((rockMask > 0.02 || mB.z > 0.1 || stoneOnly) && rdRead && !isOff(OFF_TDETAIL)) {
-    if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); }
+    if (stoneWall) { rd = rockStoneWall(p * vec3f(1.0, 0.6, 1.0), fp, u, tng); }
+    else if (stoneOnly) { rd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6, true); }
     // Slot Canyons: the sandstone's detail is its own (flowing beds and scallops in the canyon block below)
     else if (M7v.y > 0.5) { }
-    else { rd = rockDetail(p, fp, 1.0, 1.0); }
+    else { rd = rockDetail(p, fp, 1.0, 1.0, true); }
   }
   let rH = 0.5 + 0.3 * nM + 0.4 * (rd.x - 1.0) + 0.15 * nS;
   rockW = sstep(-tw, tw, (rockMask - 0.5) * 1.7 + (rH - gH) * 0.8) * step(0.02, rockMask);
@@ -996,7 +1033,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let onPillar = sstep(1.0, 3.0, topH) * sstep(1.5, 4.0, below) * sstep(0.02, 0.1, wf);
     let wall = max(sstep(0.4, 0.75, slope), onPillar * sstep(0.15, 0.35, slope));
     var sd = rd;
-    if (!stoneOnly) { sd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6); }
+    if (!stoneOnly) { sd = rockDetail(p * vec3f(1.0, 0.6, 1.0), fp, 1.6, 0.6, true); }
     // vertical fluting: grooves across the contour direction
     let wfl = bl(2.4, fp) * wall;
     var flute = 0.0;
@@ -1006,7 +1043,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       dg += vec3f(tng.x, 0.0, tng.y) * fl.y * (1.0 / 2.4) * 0.5 * wfl;
     }
     // bedding cracks: thin horizontal dark lines of irregular spacing
-    let bedS = h + 1.5 * cvn(vec2f(u * (1.0 / 30.0), 2.0), 286u);
+    let bedS = h + 1.5 * cvnRow(u * (1.0 / 30.0), 2, 286u); // (cvn at y = 2: the same number)
     let bk = floor(bedS / 4.0);
     let bedPos = 4.0 * (bk + 0.3 + 0.4 * chf(i32(bk), 2, 287u));
     let bw = max(0.12, fp * 0.6);
@@ -1030,13 +1067,19 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     lime *= 1.0 - 0.6 * min(crack, 1.0);
     // ledges with clinging green: any less-steep spot on a wall, and the lips of bedding cracks
     let ledgeV = sstep(0.5, 0.3, slope) * onPillar * fineGeo;
-    let cling = sstep(0.45, 0.7, ledgeV + 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, cvn(vec2f(u * 0.12, h * 0.25), 289u)) + 0.25 * nS);
+    // (the noise only where a crack lip holds it: the same number)
+    var lip = 0.0;
+    if (crack > 0.0) { lip = 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, cvn(vec2f(u * 0.12, h * 0.25), 289u)); }
+    let cling = sstep(0.45, 0.7, ledgeV + lip + 0.25 * nS);
     lime = mix(lime, M0v.rgb * (0.7 + 0.4 * nS), cling * 0.85);
     // ferns in the cracks: tufts along the bedding cracks, hanging a little below them
     let wfe = bl(0.8, fp) * wall;
     if (wfe > 0.0) {
-      let fern = (1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25))) * sstep(0.15, 0.55, cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
-      lime = mix(lime, M0v.rgb * vec3f(0.8, 0.95, 0.6) * (0.7 + 0.5 * nS), fern * wfe * 0.9);
+      let fb = 1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25));
+      if (fb > 0.0) { // (only near a bed: the same picture)
+        let fern = fb * sstep(0.15, 0.55, cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
+        lime = mix(lime, M0v.rgb * vec3f(0.8, 0.95, 0.6) * (0.7 + 0.5 * nS), fern * wfe * 0.9);
+      }
     }
     // canopy: rounded crowns (geometry) shaded from their own normals; green spills down the rim in strands
     // canopy: far, patches of olive, green and yellow-green; near, every crown (the 5.5 m domes of terrfn) has its
@@ -1046,8 +1089,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var canopy = mix(vec3f(0.04, 0.07, 0.025), vec3f(0.075, 0.13, 0.042), sstep(-0.5, 0.3, nM));
     canopy = mix(canopy, vec3f(0.13, 0.17, 0.05), sstep(0.25, 0.75, nL + 0.35 * nM) * 0.35);
     let top = sstep(2.5, 0.5, below) * sstep(1.0, 3.0, topH);
-    let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, cvn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * cvn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
-    let spill = sstep(sl, sl * 0.55, below) * sstep(1.0, 3.0, topH);
+    // the vines reach sl <= 20 m down: further below there is no spill whatever the noise (the same picture)
+    var spill = 0.0;
+    if (below < 20.0) {
+      let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, cvn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * cvn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
+      spill = sstep(sl, sl * 0.55, below) * sstep(1.0, 3.0, topH);
+    }
     // crown clusters at 14 m, where the single 5.5 m crowns are under a pixel: a bumpy canopy (a normal, so it shades
     // in the low sun) with dark gaps between the clusters
     var crownG = vec3f(0.0);
