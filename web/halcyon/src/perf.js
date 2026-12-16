@@ -129,6 +129,31 @@ function onMapped(h) {
 export function recordStart(frameNo, maxFrames) {
   rec = new Float64Array(maxFrames * REC_W).fill(NaN); recMax = maxFrames; recN = 0; recFrameIdx[0] = frameNo;
   recTag = new Int16Array(maxFrames * 2).fill(-1); recPos = new Float32Array(maxFrames * 4);
+  recCost = new Float64Array(maxFrames * 3).fill(NaN);
+}
+// terrain shading work estimate (tcost=1, fx/terrain.js): per frame [units per screen pixel with every pixel paying
+// only its own branches, units per screen pixel with every 8x8 tile (a 64-wide wave) paying the most expensive pixel
+// in it, share of the screen that is terrain]; written when the readback lands (instrumentation: it allocates)
+let recCost = null;
+export function recordCost(frameNo, ideal, wave, share) {
+  if (!recCost) return;
+  const r = frameNo - recFrameIdx[0];
+  if (r < 0 || r >= recMax) return;
+  recCost[r * 3] = ideal; recCost[r * 3 + 1] = wave; recCost[r * 3 + 2] = share;
+}
+function costStats(keep) {
+  if (!recCost) return null;
+  const s = [0, 0, 0]; let n = 0;
+  for (let r = 0; r < recN; r++) {
+    if ((keep && !keep(r)) || !(recCost[r * 3] === recCost[r * 3])) continue;
+    for (let k = 0; k < 3; k++) s[k] += recCost[r * 3 + k];
+    n++;
+  }
+  if (!n) return null;
+  let mx = 0;
+  for (let r = 0; r < recN; r++) if ((!keep || keep(r)) && recCost[r * 3 + 1] > mx) mx = recCost[r * 3 + 1];
+  const r2 = (x) => Math.round(x * 100) / 100;
+  return { frames: n, idealPerPx: r2(s[0] / n), wavePerPx: r2(s[1] / n), waveMaxPerPx: r2(mx), terrainShare: r2(s[2] / n) };
 }
 export function recordTag() {
   if (!rec) return;
@@ -169,6 +194,8 @@ export function benchReport(meta) {
   delete meta.segNames; delete meta.realmNames;
   const group = (out, label, keep) => {
     const g = { frames: 0, gpuFrameMs: G.timestamp ? summarise(2, keep) : null, frameMs: summarise(0, keep), passes: {} };
+    const tc = costStats(keep);
+    if (tc) g.tshadeWork = tc;
     for (let r = 0; r < recN; r++) if (keep(r)) g.frames++;
     if (G.timestamp) for (let i = 0; i < TS_N; i++) { const s = summarise(4 + i, keep); if (s && s.max > 0) g.passes[TS_PASSES[i]] = s; }
     out[label] = g;
@@ -208,6 +235,8 @@ export function benchReport(meta) {
     dynres: { enabled: dyn.enabled, target: dyn.target, finalScale: dyn.scale, changes: dyn.changes, minScale: dyn.minSeen, meanScale: dyn.meanScale(), unpaidStepsUndone: dyn.unpaid },
     // everything after frame 0 (which bakes every clip level and the realm map at once: a load, not a hitch)
     afterFirst: { gpuFrameMs: G.timestamp ? summarise(2, (r) => r > 0) : null, frameMs: summarise(0, (r) => r > 0) },
+    // tcost=1: the terrain shading work estimate (terrain.wgsl gCost units: one 2D value noise with gradient = 1)
+    tshadeWork: costStats((r) => r > 0),
     segments: segs, realms, worst,
   }, meta);
 }

@@ -58,7 +58,8 @@ struct View {
   ofs: vec4f,    // viewport x offset in canvas px, y, canvas w, canvas h
   right: vec4f,  // camera right, tan(fovX/2)
   up: vec4f,     // camera up
-  skew: vec4f,   // off-axis projection centre in tan units (x = P8 / P0, y = P9 / P5; XR views are asymmetric), 0, 0
+  skew: vec4f,   // off-axis projection centre in tan units (x = P8 / P0, y = P9 / P5; XR views are asymmetric),
+                 // z: terrain detail footprint scale (1; fph=<rows> measures a fph-row frame on a small one), 0
   anc: vec4f,    // view anchor: the head (cyclopean eye) shared by both eyes, so camera-centred grids pick the same
                  // instances in each eye; w = comfort vignette strength (0 off)
 }

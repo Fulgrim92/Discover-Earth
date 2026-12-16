@@ -1,0 +1,234 @@
+{
+ "defaults": {
+  "w": 960,
+  "h": 540,
+  "t": 20,
+  "hud": 0,
+  "fov": 62
+ },
+ "shots": [
+  {
+   "name": "home_takeoff",
+   "params": {
+    "realm": 0,
+    "pos": "31,14,-30",
+    "agl": 1,
+    "yaw": 0,
+    "pitch": -8
+   }
+  },
+  {
+   "name": "home_rings",
+   "params": {
+    "realm": 0,
+    "pos": "5,18,-6",
+    "agl": 1,
+    "yaw": 120,
+    "pitch": -6
+   }
+  },
+  {
+   "name": "g_home_cliffs",
+   "params": {
+    "realm": 0,
+    "pos": "-1480,22,-800",
+    "agl": 1,
+    "yaw": 80,
+    "pitch": 6
+   }
+  },
+  {
+   "name": "g_stone_floor",
+   "params": {
+    "realm": 3,
+    "pos": "100,6,0",
+    "agl": 1,
+    "yaw": 40,
+    "pitch": 10
+   }
+  },
+  {
+   "name": "g_stone_wall",
+   "params": {
+    "realm": 3,
+    "pos": "-200,210,-120",
+    "yaw": 55,
+    "pitch": -6
+   }
+  },
+  {
+   "name": "home_low",
+   "params": {
+    "realm": 0,
+    "pos": "300,25,-200",
+    "agl": 1,
+    "yaw": 205,
+    "pitch": -2
+   }
+  },
+  {
+   "name": "home_high",
+   "params": {
+    "realm": 0,
+    "pos": "-600,520,900",
+    "agl": 1,
+    "yaw": 15,
+    "pitch": -16
+   }
+  },
+  {
+   "name": "painted_low",
+   "params": {
+    "realm": 1,
+    "pos": "0,18,0",
+    "agl": 1,
+    "yaw": 140,
+    "pitch": -3
+   }
+  },
+  {
+   "name": "painted_high",
+   "params": {
+    "realm": 1,
+    "pos": "-900,420,-600",
+    "agl": 1,
+    "yaw": 135,
+    "pitch": -20
+   }
+  },
+  {
+   "name": "mirror_low",
+   "params": {
+    "realm": 2,
+    "pos": "0,1.7,0",
+    "yaw": 110,
+    "pitch": 3
+   }
+  },
+  {
+   "name": "mirror_high",
+   "params": {
+    "realm": 2,
+    "pos": "0,320,0",
+    "yaw": 70,
+    "pitch": -14
+   }
+  },
+  {
+   "name": "stone_low",
+   "params": {
+    "realm": 3,
+    "pos": "600,42,-400",
+    "yaw": 270,
+    "pitch": 6
+   }
+  },
+  {
+   "name": "stone_high",
+   "params": {
+    "realm": 3,
+    "pos": "-500,520,-300",
+    "yaw": 55,
+    "pitch": -18
+   }
+  },
+  {
+   "name": "ice_low",
+   "params": {
+    "realm": 4,
+    "pos": "0,20,0",
+    "agl": 1,
+    "yaw": 340,
+    "pitch": 9
+   }
+  },
+  {
+   "name": "ice_high",
+   "params": {
+    "realm": 4,
+    "pos": "1500,300,-800",
+    "agl": 1,
+    "yaw": 285,
+    "pitch": -7
+   }
+  },
+  {
+   "name": "lumen_low",
+   "params": {
+    "realm": 5,
+    "pos": "0,15,0",
+    "agl": 1,
+    "yaw": 40,
+    "pitch": 8
+   }
+  },
+  {
+   "name": "lumen_high",
+   "params": {
+    "realm": 5,
+    "pos": "-800,380,800",
+    "agl": 1,
+    "yaw": 45,
+    "pitch": -10
+   }
+  },
+  {
+   "name": "atoll_low",
+   "params": {
+    "realm": 6,
+    "pos": "-1100,3,300",
+    "agl": 1,
+    "yaw": 285,
+    "pitch": 1
+   }
+  },
+  {
+   "name": "atoll_high",
+   "params": {
+    "realm": 6,
+    "pos": "2500,400,600",
+    "yaw": 283,
+    "pitch": -10
+   }
+  },
+  {
+   "name": "canyon_low",
+   "params": {
+    "realm": 7,
+    "pos": "1056,2,-1076",
+    "agl": 1,
+    "yaw": 315,
+    "pitch": 14
+   }
+  },
+  {
+   "name": "canyon_high",
+   "params": {
+    "realm": 7,
+    "pos": "-700,200,700",
+    "agl": 1,
+    "yaw": 135,
+    "pitch": -28
+   }
+  },
+  {
+   "name": "alpine_low",
+   "params": {
+    "realm": 8,
+    "pos": "450,3,-150",
+    "agl": 1,
+    "yaw": 45,
+    "pitch": 10
+   }
+  },
+  {
+   "name": "alpine_high",
+   "params": {
+    "realm": 8,
+    "pos": "0,1750,2500",
+    "yaw": 0,
+    "pitch": -18
+   }
+  }
+ ]
+}

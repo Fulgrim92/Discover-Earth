@@ -55,12 +55,24 @@ fn bfx(r: RWt, f: u32) -> vec4f {
   return bf(r, f);
 }
 
+// profiling switches (View.skew.w; main.js staged tvars=, tools/tcost.mjs): 0 in play
+fn tprof(b: u32) -> bool { return (u32(VW.skew.w) & b) != 0u; }
+
 // band-limit weight for a feature of wavelength lam (m) at pixel footprint fp (m)
 fn bl(lam: f32, fp: f32) -> f32 { return sstep(1.5 * fp, 4.0 * fp, lam); }
 
 
+// Counted noise (gCost, dbg=24 and the tcost=1 instrumentation): estimated work in units of one 2D value noise with
+// gradient, the cost of four integer hashes and a quintic blend. On RDNA2 an integer multiply runs at a quarter rate,
+// so a hash (5 multiplies, 7 shifts and xors) is ~0.22 units and an 8-hash 3D noise ~2.2.
+fn cvnd(p: vec2f, s: u32) -> vec3f { gCost += 1.0; return vnoised(p, s); }
+fn cvn(p: vec2f, s: u32) -> f32 { gCost += 1.0; return vnoised(p, s).x; }
+fn chf(x: i32, y: i32, s: u32) -> f32 { gCost += 0.22; return hf(x, y, s); }
+fn cfbm2(p: vec2f, s: u32) -> f32 { gCost += 2.0; return fbm(p, 2, s); }
+
 // 3D value noise with analytic gradient: (value in [-1,1], d/dx, d/dy, d/dz)
 fn vn3d(p: vec3f) -> vec4f {
+  gCost += 2.2;
   let i = floor(p); let f = p - i;
   let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   let du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
@@ -89,13 +101,11 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   // facet takes its own tone (weathered or fresh rock). 3D and rotated: no streaks down a face, no lattice.
   let lF = 30.0 * sc; let wF = bl(lF, fp) * cr;
   if (wF > 0.0) {
-    gCost += 4.0;
     let f0 = vn3d(RQ2 * (p / lF) + vec3f(11.0, 3.0, 7.0));
     g -= sign(f0.x) * (transpose(RQ2) * f0.yzw) * (0.32 * wF);
     a += (0.14 * f0.x - 0.2 * (1.0 - sstep(0.0, 0.18, abs(f0.x)))) * wF;
     let lG = 10.0 * sc; let wG = bl(lG, fp) * cr;
     if (wG > 0.0) {
-      gCost += 4.0;
       let g0 = vn3d(RQ1 * (p / lG) + f0.yzw * 0.15 + vec3f(3.0, 13.0, 5.0));
       g -= sign(g0.x) * (transpose(RQ1) * g0.yzw) * (0.28 * wG);
       a += (0.08 * g0.x - 0.16 * (1.0 - sstep(0.0, 0.15, abs(g0.x)))) * wG;
@@ -103,7 +113,6 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   }
   let l0 = 3.1 * sc; let w0 = bl(l0, fp);
   if (w0 > 0.0) {
-    gCost += 4.0;
     let n0 = vn3d(RQ1 * (p / l0) + vec3f(0.0, 0.0, 17.0));
     let n = vec4f(n0.x, transpose(RQ1) * n0.yzw);  // gradient back to world axes
     g += n.yzw * (0.35 * w0);                 // lumps: 0.35 l0 amplitude
@@ -118,7 +127,6 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   }
   let l1 = 0.42 * sc; let w1 = bl(l1, fp);
   if (w1 > 0.0) {
-    gCost += 2.0;
     let n0 = vn3d(RQ2 * (p / l1));
     let n = vec4f(n0.x, transpose(RQ2) * n0.yzw);
     g += n.yzw * (0.09 * w1);
@@ -126,7 +134,6 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   }
   let l2 = 0.11 * sc; let w2 = bl(l2, fp);
   if (w2 > 0.0) {
-    gCost += 2.0;
     let n0 = vn3d(RQ1 * (p / l2) + vec3f(5.0, 3.0, 1.0));
     let n = vec4f(n0.x, transpose(RQ1) * n0.yzw);
     g += n.yzw * (0.07 * w2);
@@ -140,11 +147,11 @@ fn groundDetail(xz: vec2f, fp: f32) -> vec4f {
   var v = 0.0; var g = vec2f(0.0);
   let w0 = bl(1.7, fp);
   // rotated domains (rotq, ~37 deg; its transpose brings the gradient back), never on world axes
-  if (w0 > 0.0) { gCost += 1.0; let n = vnoised(rotq(xz * (1.0 / 1.7)), 230u); g += rotT(n.yz) * (0.07 * w0); v += n.x * 0.5 * w0; }
+  if (w0 > 0.0) { let n = cvnd(rotq(xz * (1.0 / 1.7)), 230u); g += rotT(n.yz) * (0.07 * w0); v += n.x * 0.5 * w0; }
   let w1 = bl(0.55, fp);
-  if (w1 > 0.0) { gCost += 1.0; let n = vnoised(rotq(rotq(xz * (1.0 / 0.55))), 231u); g += rotT(rotT(n.yz)) * (0.07 * w1); v += n.x * 0.3 * w1; }
+  if (w1 > 0.0) { let n = cvnd(rotq(rotq(xz * (1.0 / 0.55))), 231u); g += rotT(rotT(n.yz)) * (0.07 * w1); v += n.x * 0.3 * w1; }
   let w2 = bl(0.16, fp);
-  if (w2 > 0.0) { gCost += 1.0; let n = vnoised(rotq(xz * (1.0 / 0.16)) + vec2f(3.7, 1.3), 232u); g += rotT(n.yz) * (0.05 * w2); v += n.x * 0.2 * w2; }
+  if (w2 > 0.0) { let n = cvnd(rotq(xz * (1.0 / 0.16)) + vec2f(3.7, 1.3), 232u); g += rotT(n.yz) * (0.05 * w2); v += n.x * 0.2 * w2; }
   return vec4f(v, g, 0.0);
 }
 
@@ -156,14 +163,14 @@ fn pebbles(xz: vec2f, c: f32) -> vec4f {
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let ci = i32(g.x) + i; let cj = i32(g.y) + j;
-      let pt = vec2f(f32(ci), f32(cj)) + 0.15 + 0.7 * vec2f(hf(ci, cj, 400u), hf(ci, cj, 401u));
-      let r = 0.42 + 0.3 * hf(ci, cj, 402u);
+      let pt = vec2f(f32(ci), f32(cj)) + 0.15 + 0.7 * vec2f(chf(ci, cj, 400u), chf(ci, cj, 401u));
+      let r = 0.42 + 0.3 * chf(ci, cj, 402u);
       let d = (q - pt) / r;
       let dd = dot(d, d);
       if (dd < 1.0) {
         let s = sqrt(1.0 - dd);
         let hh = s * r;
-        if (hh > best.x) { best = vec4f(hh, -d / max(s, 0.15) * 0.9, hf(ci, cj, 403u)); }
+        if (hh > best.x) { best = vec4f(hh, -d / max(s, 0.15) * 0.9, chf(ci, cj, 403u)); }
       }
     }
   }
@@ -192,7 +199,7 @@ fn saltEdge(xz: vec2f) -> f32 {
   for (var j = -1; j <= 1; j++) {
     for (var i = -1; i <= 1; i++) {
       let ci = i32(g.x) + i; let cj = i32(g.y) + j;
-      let pt = vec2f(f32(ci), f32(cj)) + 0.1 + 0.8 * vec2f(hf(ci, cj, 410u), hf(ci, cj, 411u));
+      let pt = vec2f(f32(ci), f32(cj)) + 0.1 + 0.8 * vec2f(chf(ci, cj, 410u), chf(ci, cj, 411u));
       let d = length(q - pt);
       if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) { d2 = d; }
     }
@@ -215,7 +222,7 @@ fn ggx(n: vec3f, v: vec3f, l: vec3f, rough: f32, f0: f32) -> f32 {
 // ---- Painted Range strata ----
 // same as terrfn.wgsl strataTilt (the terrain module does not include terrfn): keep the two in step
 fn strataTilt(p: vec2f) -> f32 {
-  return 0.035 * (p.x * 0.83 + p.y * 0.55) + 80.0 * vn(p * (1.0 / 1900.0), 34u) + 18.0 * vn(p * (1.0 / 560.0), 35u);
+  return 0.035 * (p.x * 0.83 + p.y * 0.55) + 80.0 * cvn(p * (1.0 / 1900.0), 34u) + 18.0 * cvn(p * (1.0 / 560.0), 35u);
 }
 // Beds: each 6.5 m cycle holds three beds of hashed thickness. The formation tone drifts slowly up the section
 // (rust and ochre dominate, buff and cream are accents) and the thinnest bed of a cycle is sometimes a teal or plum
@@ -232,7 +239,7 @@ fn danxia(t: f32) -> vec3f {
   return mix(c0, c1, sstep(0.0, 1.0, f));
 }
 // the strata tone over a height span fwh (two taps; a cycle-averaged tone once beds are sub-pixel)
-fn strataFar(s: f32) -> vec3f { return danxia(0.4 + 0.42 * (vn(vec2f(floor(s / 6.5) * 0.23, 3.7), 312u))); }
+fn strataFar(s: f32) -> vec3f { return danxia(0.4 + 0.42 * (cvn(vec2f(floor(s / 6.5) * 0.23, 3.7), 312u))); }
 fn strataSpan(s: f32, fwh: f32) -> vec3f {
   let sp = min(fwh, 2.0) * 0.35;
   let sc = 0.5 * (strataAt(s - sp) + strataAt(s + sp));
@@ -242,20 +249,20 @@ fn strataAt(s: f32) -> vec3f {
   let x = s * (1.0 / 6.5);
   let k = floor(x); let fr = x - k;
   let ki = i32(k);
-  let b1 = 0.14 + 0.32 * hf(ki, 1, 310u);
-  let b2 = min(b1 + 0.1 + 0.42 * hf(ki, 2, 311u), 0.93);
+  let b1 = 0.14 + 0.32 * chf(ki, 1, 310u);
+  let b2 = min(b1 + 0.1 + 0.42 * chf(ki, 2, 311u), 0.93);
   var bed = 0; var th = b1;
   if (fr > b1) { bed = 1; th = b2 - b1; }
   if (fr > b2) { bed = 2; th = 1.0 - b2; }
-  let F = vn(vec2f(k * 0.23, 3.7), 312u) + 0.35 * vn(vec2f(k * 0.9, 1.3), 316u);
-  let off = hf(ki, 3 + bed, 313u) - 0.5;
+  let F = cvn(vec2f(k * 0.23, 3.7), 312u) + 0.35 * cvn(vec2f(k * 0.9, 1.3), 316u);
+  let off = chf(ki, 3 + bed, 313u) - 0.5;
   var c = danxia(0.4 + 0.42 * F + off * 0.32);
   // rare mineral seams in thin beds
-  let sh = hf(ki, 10 + bed, 314u);
+  let sh = chf(ki, 10 + bed, 314u);
   if (th < 0.24 && sh < 0.3) {
     c = select(vec3f(0.08, 0.16, 0.13), vec3f(0.19, 0.075, 0.11), sh < 0.13);
   }
-  return c * (0.9 + 0.2 * hf(ki, 20 + bed, 315u));
+  return c * (0.9 + 0.2 * chf(ki, 20 + bed, 315u));
 }
 
 
@@ -326,7 +333,7 @@ fn unproject(fragXY: vec2f, z: f32) -> vec3f {
   }
   if (n1 > n0) { let zt = z0; z0 = z1; z1 = zt; let nt = n0; n0 = n1; n1 = nt; } // the majority surface first
   let p0 = unproject(fpos.xy, max(z0, 1e-9));
-  let fwh = min(fwidth(p0.y), 4.0); // uniform control flow here
+  let fwh = min(fwidth(p0.y) * VW.skew.z, 4.0); // uniform control flow here (skew.z: main.js writeView, fph=)
   if (n0 == 0.0) { return vec4f(0.0); }
   let inv = 1.0 / f32(TNS);
   var c = terrainShade(p0, fpos.xy, fwh).c.rgb * (n0 * inv);
@@ -353,7 +360,7 @@ var<private> gWallN: vec4f = vec4f(0.0); // Slot Canyons: the wall's smooth scul
 var<private> gWallD: f32 = 0.0;           // Slot Canyons: depth of the wall pixel below the rim (m)
 var<private> gWallL: f32 = 0.0;           // Slot Canyons: weight of the slot's own light (walls and floor)
 var<private> gBounce: vec3f = vec3f(0.0);  // Slot Canyons: light bounced off the sunlit walls into the slot (albedo x this x sun)
-var<private> gCost: f32 = 0.0;         // dbg=24: estimated work in 2D value-noise units (blocks entered x their noise count)
+var<private> gCost: f32 = 0.0;         // dbg=24, tcost=1: estimated work in 2D value-noise units (cvnd, cvn, chf, vn3d count it)
 // (replaced by a stub in the bake module, which writes these textures; the markers survive minification)
 const MAT_FETCH_BEGIN: i32 = 0;
 @group(2) @binding(2) var tMatA: texture_2d_array<f32>; // sqrt(albedo), roughness
@@ -387,12 +394,12 @@ fn matDetail(p: vec3f, fp: f32, mt: f32, grain: f32, dg: ptr<function, vec3f>) -
   if (w1 <= 0.0) { return 0.0; }
   let ampA = mix(0.14, 0.26, grain); // albedo contrast
   let ampN = mix(0.03, 0.12, grain); // detail slope
-  let n1 = vnoised(rotq(p.xz / l1), 611u);
+  let n1 = cvnd(rotq(p.xz / l1), 611u);
   var a = n1.x * w1;
   var g = rotT(n1.yz) * (w1 / l1);
   let w2 = bl(l2, fp);
   if (w2 > 0.0) {
-    let n2 = vnoised(rotq(rotq(p.xz / l2) + 7.1), 612u);
+    let n2 = cvnd(rotq(rotq(p.xz / l2) + 7.1), 612u);
     a += 0.6 * n2.x * w2;
     g += rotT(rotT(n2.yz)) * (0.6 * w2 / l2);
   }
@@ -413,7 +420,7 @@ fn lumenLive(p: vec3f, fp: f32, tm: f32, mA: vec4f, mB: vec4f, M5v: vec4f, M6v: 
   em += M6v.rgb * cr * M6v.w * inner * 0.28;
   if (fp < 0.1) {
     let sc = floor(p.xz * 2.0);
-    let sh = hf(i32(sc.x), i32(sc.y), 301u);
+    let sh = chf(i32(sc.x), i32(sc.y), 301u);
     let sp = sstep(0.25, 0.05, length(p.xz * 2.0 - sc - 0.5)) * select(0.0, 1.0, sh < 0.03) * bl(0.5, fp);
     em += vec3f(0.6, 0.9, 1.0) * sp * (0.5 + 0.5 * sin(tm * 3.0 + sh * 600.0)) * 0.6;
   }
@@ -461,7 +468,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let slope = 1.0 - gn.y;
   let h = p.y;
   let ndvG = max(dot(gn, V), 0.04);
-  var fp = dist * 2.0 * VW.fwd.w * VW.size.w * inverseSqrt(ndvG); // pixel footprint on the surface (m)
+  var fp = dist * 2.0 * VW.fwd.w * VW.size.w * VW.skew.z * inverseSqrt(ndvG); // pixel footprint on the surface (m)
   if (gBakeL >= 0) { fp = 1.5 * FR.lv[l0].z * (512.0 / MATN); } // material bake: band-limit to the baked texel
 
   // realm blend
@@ -506,7 +513,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let nM = sd0.w * 2.0 - 1.0;
   var nS = 0.0;
   let wS = bl(3.1, fp);
-  if (wS > 0.0) { nS = vn(p.xz * (1.0 / 3.1), 220u) * wS; }
+  if (wS > 0.0) { nS = cvn(p.xz * (1.0 / 3.1), 220u) * wS; }
 
   // tangent frame along the contour (for streaks, flutes and rills)
   let gl2 = length(cd.yz);
@@ -589,7 +596,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   screeW = (1.0 - rockW) * rockNear * sstep(-0.1, 0.35, nS + 0.6 * conc + 0.3 * nM);
   // ragged rim: turf tufts reach into the partly covered edge of a scree patch
   if (screeW > 0.01 && screeW < 0.99 && fp < 0.5) {
-    screeW = clamp(screeW + 1.4 * screeW * (1.0 - screeW) * vn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * bl(1.3, fp), 0.0, 1.0);
+    screeW = clamp(screeW + 1.4 * screeW * (1.0 - screeW) * cvn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * bl(1.3, fp), 0.0, 1.0);
   }
   let soilW = (1.0 - rockW) * (1.0 - screeW) * sstep(0.3, 0.6, rockMask + 0.25 * nS) * 0.55;
 
@@ -602,7 +609,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var heather = 0.0;
   dg += rd.yzw * rockW;
   if (wBaseA > 0.01) {
-  gCost += 8.0;
   var grass = M0v.rgb * (0.85 + 0.22 * nL + 0.12 * gd.x);
   // pasture is never one green: drier, yellower sward and lusher, bluer-green patches tens of metres across
   grass *= mix(vec3f(0.92, 0.98, 1.06), vec3f(1.14, 1.04, 0.8), sstep(-0.45, 0.45, nM + 0.35 * nL));
@@ -610,7 +616,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   grass = mix(grass, grass * vec3f(0.62, 0.78, 0.72), hollow * 0.7);
   // heather and dry ochre grass: drifts elongated along the contours, muted, never blotches
   let along0 = dot(p.xz, down);
-  let patchN = vn(vec2f(u * (1.0 / 140.0), along0 * (1.0 / 45.0)), 255u) + 0.2 * vn(p.xz * (1.0 / 17.0), 256u) + 0.25 * nM;
+  let patchN = cvn(vec2f(u * (1.0 / 140.0), along0 * (1.0 / 45.0)), 255u) + 0.2 * cvn(p.xz * (1.0 / 17.0), 256u) + 0.25 * nM;
   let onSlope = sstep(0.05, 0.14, slope) * sstep(0.42, 0.26, slope) * (1.0 - hollow);
   heather = sstep(0.25, 0.6, patchN) * onSlope * M5v.w;
   let ochre = sstep(0.25, 0.6, 0.7 * ridge - 0.4 * patchN) * M5v.w;
@@ -621,25 +627,25 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // (rotated domains: value noise on the world axes, thresholded or not, reads as a mosaic of axis-aligned
   // rectangles at 1080p, where these octaves are a few pixels across or more)
   let wT = bl(0.08, fp);
-  if (wT > 0.0) { grass *= 1.0 + 0.25 * vn(rotq(p.xz * (1.0 / 0.08)), 236u) * wT; }
+  if (wT > 0.0) { grass *= 1.0 + 0.25 * cvn(rotq(p.xz * (1.0 / 0.08)), 236u) * wT; }
   // mid distance (30-500 m): clump mottling (1-3 m) and wind streaks (grass bent the same way, 2 m wide, 25 m long),
   // each fading to its mean as it drops under a few pixels, so the turf keeps a grain instead of a smear
   let wCl = bl(2.2, fp);
   if (wCl > 0.0 && M0v.w > 0.0) {
-    let cl1 = vn(rotq(p.xz * (1.0 / 2.2)), 238u) + 0.5 * vn(rotq(rotq(p.xz * (1.0 / 0.9))), 239u) * bl(0.9, fp);
+    let cl1 = cvn(rotq(p.xz * (1.0 / 2.2)), 238u) + 0.5 * cvn(rotq(rotq(p.xz * (1.0 / 0.9))), 239u) * bl(0.9, fp);
     grass *= 1.0 + 0.16 * cl1 * wCl;
   }
   let wWs = bl(2.5, fp);
   if (wWs > 0.0 && M0v.w > 0.0) {
     let wd = vec2f(0.83, 0.55);
-    let st = vn(vec2f(dot(p.xz, vec2f(-wd.y, wd.x)) * (1.0 / 2.5), dot(p.xz, wd) * (1.0 / 25.0)), 234u);
+    let st = cvn(vec2f(dot(p.xz, vec2f(-wd.y, wd.x)) * (1.0 / 2.5), dot(p.xz, wd) * (1.0 / 25.0)), 234u);
     grass = mix(grass, grass * vec3f(1.22, 1.2, 1.05), sstep(0.1, 0.6, st) * 0.6 * wWs); // sheen where blades lean
   }
   let wC = bl(0.35, fp);
   if (wC > 0.0) {
     // soil between tufts: two rotated, offset octaves so no lattice cell edge survives the threshold, and a soft one
     let q = p.xz * (1.0 / 0.35);
-    let sn = 0.65 * vn(rotq(q), 237u) + 0.35 * vn(rotq(rotq(q * 0.61 + 17.3)), 235u);
+    let sn = 0.65 * cvn(rotq(q), 237u) + 0.35 * cvn(rotq(rotq(q * 0.61 + 17.3)), 235u);
     grass *= 1.0 - 0.3 * sstep(0.0, 0.7, sn) * wC;
   }
   // grazed pasture on steep slopes (Faroe, Lofoten): terracettes, sheep tracks along the contours every ~0.7 m of
@@ -650,7 +656,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   if (wTr > 0.01) {
     let sT = (h + 0.5 * nS + 1.6 * nM) * (1.0 / 0.7);
     let bT = sstep(1.2, 0.45, fwhv / 0.7);
-    let brk = sstep(-0.25, 0.25, vn(vec2f(u * (1.0 / 9.0), sT * (1.0 / 3.0)), 241u) + 0.3 * nM);
+    let brk = sstep(-0.25, 0.25, cvn(vec2f(u * (1.0 / 9.0), sT * (1.0 / 3.0)), 241u) + 0.3 * nM);
     let ph = fract(sT);
     let riser = sstep(0.62, 0.8, ph) * sstep(1.0, 0.86, ph);
     let tr = mix(0.11, riser, bT) * brk * wTr;
@@ -662,7 +668,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var screeD = vec3f(0.0);
   if (screeW > 0.01 && fp < 0.4) {
     var pw = 0.0;
-    let pb = stones(p.xz, fp, sstep(-0.2, 0.45, vn(rotq(p.xz * (1.0 / 6.0)) + 3.3, 268u) + 0.3 * nS), &pw);
+    let pb = stones(p.xz, fp, sstep(-0.2, 0.45, cvn(rotq(p.xz * (1.0 / 6.0)) + 3.3, 268u) + 0.3 * nS), &pw);
     scree = mix(soil * 0.7, M1v.rgb * (1.0 + 0.9 * pb.w), sstep(0.02, 0.12, pb.x) * pw + (1.0 - pw) * 0.6);
     screeD = vec3f(pb.y, 0.0, pb.z) * 0.6 * pw;
   }
@@ -687,25 +693,24 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
 
   // ---- Home Fjords: dark basalt with green ledges, waterfalls with spray, a pale tide line ----
   if (wHome > 0.01) {
-    gCost += 12.0;
     // basalt flows (only evaluated where there is rock: grass pixels skip all of this)
     if (rockW > 0.01) {
     // Faroese lava pile: flows 5-22 m thick (hashed per flow, three to a 38 m cycle), each a dark massive basalt
     // with a browner rubbly top, separated by a thin red-brown tuff/scoria bed that weathers back into a shadowed
     // recess; grass holds on the ledge the recess leaves. Columnar joints only in the thick flows. The contacts wander
     // in height along the face so no flow line reads as a contour.
-    let lay = h + 3.0 * vn(p.xz * (1.0 / 140.0), 32u) + 1.6 * vn(vec2f(u * (1.0 / 40.0), h * (1.0 / 17.0)), 246u);
+    let lay = h + 3.0 * cvn(p.xz * (1.0 / 140.0), 32u) + 1.6 * cvn(vec2f(u * (1.0 / 40.0), h * (1.0 / 17.0)), 246u);
     let cy = lay * (1.0 / 38.0);
     let ck = floor(cy); let cf = cy - ck; let cki = i32(ck);
-    let f1 = 0.15 + 0.3 * hf(cki, 1, 244u);
-    let f2 = min(f1 + 0.15 + 0.35 * hf(cki, 2, 244u), 0.9);
+    let f1 = 0.15 + 0.3 * chf(cki, 1, 244u);
+    let f2 = min(f1 + 0.15 + 0.35 * chf(cki, 2, 244u), 0.9);
     var lo = 0.0; var hi = f1; var fid = 0;
     if (cf > f1) { lo = f1; hi = f2; fid = 1; }
     if (cf > f2) { lo = f2; hi = 1.0; fid = 2; }
     let thick = (hi - lo) * 38.0;               // this flow's thickness (m)
     let z = (cf - lo) * 38.0;                   // height above its base (m)
-    let flowT = 0.75 + 0.4 * hf(cki * 3 + fid, 5, 248u);
-    let tb = 0.8 + 1.2 * hf(cki * 3 + fid, 6, 249u); // tuff bed at the base
+    let flowT = 0.75 + 0.4 * chf(cki * 3 + fid, 5, 248u);
+    let tb = 0.8 + 1.2 * chf(cki * 3 + fid, 6, 249u); // tuff bed at the base
     let aaH = max(fwhv, 0.15);
     let tuff = sstep(tb + aaH, tb - aaH * 0.5, z);
     let topR = sstep(thick - 2.5, thick - 0.6, z);  // rubbly, browner flow top
@@ -728,14 +733,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // columns: vertical joints in flows thicker than 9 m
     let wcol = bl(2.0, fp) * sstep(8.0, 12.0, thick) * (1.0 - tuff) * (1.0 - topR);
     if (wcol > 0.0) {
-      let cj = vn(vec2f(u * (1.0 / 1.9), (ck * 3.0 + f32(fid)) * 1.7), 254u);
+      let cj = cvn(vec2f(u * (1.0 / 1.9), (ck * 3.0 + f32(fid)) * 1.7), 254u);
       bas *= 1.0 + 0.18 * cj * wcol;
       bas = mix(bas, bas * 0.6, (1.0 - sstep(0.0, 0.12, abs(cj) - 0.02)) * wcol * 0.6);
     }
     // ledges: grass on the flow tops above each tuff recess and on gentle treads
     let tread = sstep(0.5, 0.3, slope) * rockMask * sstep(4.0, 1.0, tx);
     let onTop = sstep(1.6, 0.4, z) * sstep(0.75, 0.45, slope);
-    let broken = sstep(-0.25, 0.35, vn(vec2f(u * (1.0 / 9.0), h * 0.1), 245u) + 0.3 * nS);
+    let broken = sstep(-0.25, 0.35, cvn(vec2f(u * (1.0 / 9.0), h * 0.1), 245u) + 0.3 * nS);
     let ledgeG = clamp(sstep(0.35, 0.6, onTop * T3v.z * 6.0 + tread * 0.6 + 0.3 * (gH - 0.5) + 0.2 * nS) * broken, 0.0, 1.0);
     let homeRock = mix(bas, M0v.rgb * (0.65 + 0.4 * nS + 0.2 * gd.x), ledgeG * 0.9);
     alb = mix(alb, homeRock, rockW * wHome);
@@ -747,12 +752,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     if (tal > 0.01) {
       // ragged edge: turf tufts reach into the partly covered rim instead of a clean outline
       let wE = bl(1.3, fp);
-      if (wE > 0.0) { tal = clamp(tal + 1.4 * tal * (1.0 - tal) * vn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * wE, 0.0, 1.0); }
+      if (wE > 0.0) { tal = clamp(tal + 1.4 * tal * (1.0 - tal) * cvn(rotq(p.xz * (1.0 / 1.3)) + 4.7, 267u) * wE, 0.0, 1.0); }
       var talus = M1v.rgb * 1.55 * (0.85 + 0.3 * gd.x + 0.15 * nS);
       if (fp < 0.4) {
         // mixed sizes: blocks of ~1.2 m among cobbles of ~0.35 m, the blocks gathered where the apron is coarse (the
         // foot of a fall), grit and soil in the gaps
-        let big = sstep(-0.2, 0.45, vn(rotq(p.xz * (1.0 / 7.0)) + 1.9, 268u) + 0.3 * nS);
+        let big = sstep(-0.2, 0.45, cvn(rotq(p.xz * (1.0 / 7.0)) + 1.9, 268u) + 0.3 * nS);
         var pw = 0.0;
         let st = stones(p.xz, fp, big, &pw);
         let gap = 1.0 - sstep(0.03, 0.12, st.x); // between stones: dark grit
@@ -768,9 +773,9 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let flatH = sstep(0.24, 0.1, slope) * (1.0 - rockW) * wHome;
     if (flatH > 0.01) {
       let q1 = rotq(p.xz * (1.0 / 55.0));
-      let m1 = vn(q1, 261u) + 0.5 * vn(rotq(q1 * 2.6 + vec2f(3.1, 7.7)), 262u);
+      let m1 = cvn(q1, 261u) + 0.5 * cvn(rotq(q1 * 2.6 + vec2f(3.1, 7.7)), 262u);
       let w9 = bl(9.0, fp);
-      let m2 = vn(rotq(rotq(p.xz * (1.0 / 9.0))), 263u) * w9;
+      let m2 = cvn(rotq(rotq(p.xz * (1.0 / 9.0))), 263u) * w9;
       // swards: lush deep green vs dry yellow-green
       let dry = sstep(-0.3, 0.5, m1 + 0.35 * m2 - 0.6 * conc);
       var g2 = mix(alb * vec3f(0.9, 0.97, 0.88), alb * vec3f(1.12, 1.1, 0.84), dry);
@@ -787,7 +792,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       // run on into the fjord or a tarn; where the hollow is shallow there is no thread at all
       let ws = bl(1.5, fp);
       if (ws > 0.0 && ca > 0.02 && gl2 > 0.03) { // flat floors (tarns, bogs) pool instead
-        gCost += 3.0;
+        gCost += 1.0; // two concavity lookups
         let dT = 3.0;
         let cL = concL(3u, l0, e, p.xz - tng * dT);
         let cR = concL(3u, l0, e, p.xz + tng * dT);
@@ -803,7 +808,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
         }
       }
       // low outcrops on the knolls: lichen-grey basalt breaking the turf
-      let oc = sstep(0.55, 0.8, vn(rotq(p.xz * (1.0 / 16.0) + vec2f(5.5, 2.2)), 266u) * bl(16.0, fp) + 0.25 * m2 - 0.6 * conc) * sstep(0.0, 0.5, m1);
+      let oc = sstep(0.55, 0.8, cvn(rotq(p.xz * (1.0 / 16.0) + vec2f(5.5, 2.2)), 266u) * bl(16.0, fp) + 0.25 * m2 - 0.6 * conc) * sstep(0.0, 0.5, m1);
       g2 = mix(g2, vec3f(0.11, 0.11, 0.1) * (0.85 + 0.3 * gd.x), oc * 0.75); // lichen-grey
       rockW = max(rockW, oc * 0.7 * flatH);
       alb = mix(alb, g2, flatH);
@@ -812,13 +817,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // never loops; none on the dry convex crests
     let rillW = sstep(0.18, 0.28, slope) * sstep(0.5, 0.4, slope) * (1.0 - rockW) * (1.0 - tal) * sstep(-0.06, 0.0, conc) * wHome * bl(1.2, fp);
     if (rillW > 0.01) {
-      gCost += 1.0;
       let rc = floor(u * 0.2); let rci = i32(rc);
-      let ru = u - (rc + 0.3 + 0.4 * hf(rci, 7, 269u)) * 5.0;
-      let sg = (dot(p.xz, down) + 37.0 * hf(rci, 8, 269u)) * (1.0 / 14.0);
+      let ru = u - (rc + 0.3 + 0.4 * chf(rci, 7, 269u)) * 5.0;
+      let sg = (dot(p.xz, down) + 37.0 * chf(rci, 8, 269u)) * (1.0 / 14.0);
       let sgi = i32(floor(sg)); let sf = fract(sg);
-      let len = 0.4 + 0.5 * hf(rci, sgi, 270u);
-      let on = select(0.0, 1.0, hf(rci, sgi, 271u) < 0.45) * sstep(0.0, 0.1, sf) * sstep(len, len - 0.15, sf);
+      let len = 0.4 + 0.5 * chf(rci, sgi, 270u);
+      let on = select(0.0, 1.0, chf(rci, sgi, 271u) < 0.45) * sstep(0.0, 0.1, sf) * sstep(len, len - 0.15, sf);
       let rw0 = 0.18 + 0.12 * sf; // widening downhill
       let rwv = max(rw0, fp * 0.8);
       let rill = sstep(rwv, rwv * 0.3, abs(ru)) * (rw0 / rwv) * on * rillW;
@@ -830,13 +834,13 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let gully = sstep(0.02, 0.25, conc);
     if (slope > 0.2) {
     let cell = floor(u / 26.0);
-    let cu = u - cell * 26.0 - 4.0 - 18.0 * hf(i32(cell), i32(floor(h / 400.0)), 240u);
-    let present = select(0.0, 1.0, hf(i32(cell), 3, 241u) < 0.35);
-    let wid = 0.25 + 0.4 * hf(i32(cell), 4, 242u);
+    let cu = u - cell * 26.0 - 4.0 - 18.0 * chf(i32(cell), i32(floor(h / 400.0)), 240u);
+    let present = select(0.0, 1.0, chf(i32(cell), 3, 241u) < 0.35);
+    let wid = 0.25 + 0.4 * chf(i32(cell), 4, 242u);
     let wv = max(wid, fp * 0.7);
     let strk = sstep(wv, wv * 0.3, abs(cu)) * present * (wid / wv);
     var flow = 0.55;
-    if (gBakeL < 0) { flow += 0.45 * vn(vec2f(u * 0.5, (h + tm * 7.0) * 0.25), 243u); }
+    if (gBakeL < 0) { flow += 0.45 * cvn(vec2f(u * 0.5, (h + tm * 7.0) * 0.25), 243u); }
     let fall = strk * steep * max(gully, 0.25) * wHome * flow * sstep(1.0, 8.0, h);
     // spray: a wider wet halo around each thread and a white mist at the foot of the drop
     let halo = sstep(6.0, 0.5, abs(cu)) * present * max(gully, 0.25) * wHome;
@@ -853,12 +857,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // meadow flowers (yellow, white, violet): sparse dots under the flora
     if (M5v.w > 0.01 && fp < 0.12 && dist > 20.0) {
       let fc = floor(p.xz * 3.0);
-      let fh = hf(i32(fc.x), i32(fc.y), 250u);
+      let fh = chf(i32(fc.x), i32(fc.y), 250u);
       let fpp = p.xz * 3.0 - fc - 0.5;
-      let dens = sstep(0.1, 0.5, vn(p.xz * (1.0 / 23.0), 251u)) * (1.0 - rockW) * (1.0 - shore) * (1.0 - heather);
+      let dens = sstep(0.1, 0.5, cvn(p.xz * (1.0 / 23.0), 251u)) * (1.0 - rockW) * (1.0 - shore) * (1.0 - heather);
       if (fh < 0.22 * dens) {
         let dot1 = sstep(0.22, 0.1, length(fpp)) * bl(0.33, fp) * M5v.w * sstep(20.0, 35.0, dist); // real flowers take over near
-        let k = hf(i32(fc.x), i32(fc.y), 252u);
+        let k = chf(i32(fc.x), i32(fc.y), 252u);
         var fcol = vec3f(0.85, 0.62, 0.05);
         if (k > 0.55) { fcol = vec3f(0.85, 0.85, 0.8); }
         if (k > 0.82) { fcol = vec3f(0.32, 0.16, 0.6); }
@@ -869,13 +873,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
 
   // ---- Painted Range: dipping, folded strata with sub-bands, rills across the beds, prismatic pools ----
   if (wPaint > 0.01) {
-    gCost += 8.0;
     var s = h - strataTilt(p.xz);
     // erosion rills run downhill across the beds; beds sag into them
     var rill = 0.0;
     let wr = bl(5.0, fp) * sstep(0.1, 0.28, slope) * (1.0 - sstep(0.2, 0.4, mA.z));
     if (wr > 0.0) {
-      let rn = vnoised(vec2f(u * (1.0 / 5.0), dot(p.xz, down) * (1.0 / 45.0)), 317u);
+      let rn = cvnd(vec2f(u * (1.0 / 5.0), dot(p.xz, down) * (1.0 / 45.0)), 317u);
       let ar = abs(rn.x);
       rill = (1.0 - sstep(0.0, 0.2, ar)) * wr;
       s += rill * 1.4;
@@ -888,7 +891,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     sc = mix(sc, mix(strataFar(s), vec3f(0.42, 0.2, 0.08), 0.4) * (0.95 + 0.1 * nM), sstep(0.13, 0.04, slope) * 0.65);
     // fine sub-banding and sandy grain
     let sb = bl(0.6, fwhv * 3.0 + fp);
-    sc *= 1.0 + 0.09 * sb * vn(vec2f(s * (1.0 / 0.33), u * 0.02), 318u);
+    sc *= 1.0 + 0.09 * sb * cvn(vec2f(s * (1.0 / 0.33), u * 0.02), 318u);
     sc *= 0.92 + 0.12 * nS + 0.08 * gd.x;
     sc *= 1.0 - 0.28 * rill;
     // sediment fans in the hollows, sparse dry turf on the treads
@@ -923,7 +926,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
 
   // ---- Mirror Salt: salt polygons; cone islands of dark volcanic rock, ochre lichen, salt crust ----
   if (wSalt > 0.01) {
-    gCost += 6.0;
     var salt = RT[2u * ROW + M0].rgb * (0.9 + 0.08 * nM); // the salt's own colour, not the blended M0 (no beige mix)
     if (fp < 0.3) {
       let ed = saltEdge(p.xz);
@@ -933,7 +935,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let cone = sstep(0.15, 0.6, mB.z);
     let crd = rd;
     var volc = vec3f(0.034, 0.027, 0.026) * (0.8 + 0.5 * nM) * crd.x;
-    let lich = sstep(0.15, 0.4, fbm(p.xz * (1.0 / 11.0), 2, 262u) + 0.3 * nM) * sstep(0.45, 0.15, slope);
+    let lich = sstep(0.15, 0.4, cfbm2(p.xz * (1.0 / 11.0), 262u) + 0.3 * nM) * sstep(0.45, 0.15, slope);
     volc = mix(volc, vec3f(0.3, 0.17, 0.035) * (0.8 + 0.3 * crd.x), lich * 0.85);
     let crust = sstep(2.6, 0.6, h + 0.8 * nS + 0.6 * nM);
     volc = mix(volc, vec3f(0.78, 0.72, 0.66), crust);
@@ -949,7 +951,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
 
   // ---- Stone Forest: fluted, bedded limestone pillars; canopy crowns that spill over the rims; jungle floor ----
   if (wStone > 0.01) {
-    gCost += 25.0;
     // pillar top height: max over the bilinear footprint, so walls never see a top blurred with the ground
     let tg = textureGather(1, clipA, clipSm, clipUV(l0, p.xz), l0);
     let topH = max(max(tg.x, tg.y), max(tg.z, tg.w)) * 600.0;
@@ -964,42 +965,41 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let wfl = bl(2.4, fp) * wall;
     var flute = 0.0;
     if (wfl > 0.0) {
-      let fl = vnoised(vec2f(u * (1.0 / 2.4), h * (1.0 / 60.0)), 285u);
+      let fl = cvnd(vec2f(u * (1.0 / 2.4), h * (1.0 / 60.0)), 285u);
       flute = fl.x;
       dg += vec3f(tng.x, 0.0, tng.y) * fl.y * (1.0 / 2.4) * 0.5 * wfl;
     }
     // bedding cracks: thin horizontal dark lines of irregular spacing
-    let bedS = h + 1.5 * vn(vec2f(u * (1.0 / 30.0), 2.0), 286u);
+    let bedS = h + 1.5 * cvn(vec2f(u * (1.0 / 30.0), 2.0), 286u);
     let bk = floor(bedS / 4.0);
-    let bedPos = 4.0 * (bk + 0.3 + 0.4 * hf(i32(bk), 2, 287u));
+    let bedPos = 4.0 * (bk + 0.3 + 0.4 * chf(i32(bk), 2, 287u));
     let bw = max(0.12, fp * 0.6);
     let crack = (1.0 - sstep(bw * 0.4, bw, abs(bedS - bedPos))) * (0.12 / bw) * bl(1.0, fp) * wall;
     // rillenkarren: sharp-crested runnels of ~0.7 m cut by rain into the upper walls, crests pale, troughs dark
     let wkr = bl(0.7, fp) * wall;
     var karr = 0.0;
     if (wkr > 0.0) {
-      gCost += 4.0;
-      let kr = vnoised(vec2f(u * (1.0 / 0.7), h * (1.0 / 18.0)), 292u);
+      let kr = cvnd(vec2f(u * (1.0 / 0.7), h * (1.0 / 18.0)), 292u);
       karr = (0.5 - abs(kr.x)) * wkr * mix(0.5, 1.0, sstep(40.0, 5.0, below)); // crest +0.5 .. trough -0.5, strongest high up
       dg += vec3f(tng.x, 0.0, tng.y) * (-sign(kr.x) * kr.y * (1.0 / 0.7)) * 0.45 * wkr;
     }
     // each bed its own tone (horizontal breakup of the walls), slightly darker near the cracks; grey limestone,
     // paler on the flute and karren crests
-    var lime = M1v.rgb * (1.0 + 0.25 * flute + 0.45 * karr + 0.15 * nS) * sd.x * (0.84 + 0.3 * hf(i32(bk), 5, 287u) * bl(3.0, fp));
-    lime = mix(lime, lime * vec3f(1.12, 0.97, 0.78), sstep(0.25, 0.75, vn(vec2f(u * 0.04, h * 0.01), 284u)) * 0.45); // rare ochre stain
+    var lime = M1v.rgb * (1.0 + 0.25 * flute + 0.45 * karr + 0.15 * nS) * sd.x * (0.84 + 0.3 * chf(i32(bk), 5, 287u) * bl(3.0, fp));
+    lime = mix(lime, lime * vec3f(1.12, 0.97, 0.78), sstep(0.25, 0.75, cvn(vec2f(u * 0.04, h * 0.01), 284u)) * 0.45); // rare ochre stain
     // runoff biofilm: long blue-black streaks from the rims down, the darkest just below the canopy lip
-    let streak = vn(vec2f(u * 0.3, h * 0.015), 280u) * 0.5 + vn(vec2f(u * 1.1, h * 0.05), 281u) * 0.3;
+    let streak = cvn(vec2f(u * 0.3, h * 0.015), 280u) * 0.5 + cvn(vec2f(u * 1.1, h * 0.05), 281u) * 0.3;
     let runoff = sstep(0.0, 0.4, -streak) * mix(0.55, 0.95, sstep(30.0, 4.0, below));
     lime = mix(lime, luma(lime) * vec3f(0.36, 0.37, 0.4), runoff);
     lime *= 1.0 - 0.6 * min(crack, 1.0);
     // ledges with clinging green: any less-steep spot on a wall, and the lips of bedding cracks
     let ledgeV = sstep(0.5, 0.3, slope) * onPillar * fineGeo;
-    let cling = sstep(0.45, 0.7, ledgeV + 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, vn(vec2f(u * 0.12, h * 0.25), 289u)) + 0.25 * nS);
+    let cling = sstep(0.45, 0.7, ledgeV + 0.5 * min(crack, 1.0) * sstep(0.1, 0.5, cvn(vec2f(u * 0.12, h * 0.25), 289u)) + 0.25 * nS);
     lime = mix(lime, M0v.rgb * (0.7 + 0.4 * nS), cling * 0.85);
     // ferns in the cracks: tufts along the bedding cracks, hanging a little below them
     let wfe = bl(0.8, fp) * wall;
     if (wfe > 0.0) {
-      let fern = (1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25))) * sstep(0.15, 0.55, vn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
+      let fern = (1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25))) * sstep(0.15, 0.55, cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
       lime = mix(lime, M0v.rgb * vec3f(0.8, 0.95, 0.6) * (0.7 + 0.5 * nS), fern * wfe * 0.9);
     }
     // canopy: rounded crowns (geometry) shaded from their own normals; green spills down the rim in strands
@@ -1010,14 +1010,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var canopy = mix(vec3f(0.04, 0.07, 0.025), vec3f(0.075, 0.13, 0.042), sstep(-0.5, 0.3, nM));
     canopy = mix(canopy, vec3f(0.13, 0.17, 0.05), sstep(0.25, 0.75, nL + 0.35 * nM) * 0.35);
     let top = sstep(2.5, 0.5, below) * sstep(1.0, 3.0, topH);
-    let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, vn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * vn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
+    let sl = 3.0 + 17.0 * sstep(-0.3, 0.6, cvn(vec2f(u * (1.0 / 4.3), 1.5), 288u) + 0.45 * cvn(vec2f(u * (1.0 / 1.2), 3.1), 290u));
     let spill = sstep(sl, sl * 0.55, below) * sstep(1.0, 3.0, topH);
     // crown clusters at 14 m, where the single 5.5 m crowns are under a pixel: a bumpy canopy (a normal, so it shades
     // in the low sun) with dark gaps between the clusters
     var crownG = vec3f(0.0);
     let wcc = bl(14.0, fp) * (1.0 - bl(5.5, fp));
     if (wcc > 0.0 && max(top, spill * wall) > 0.01) {
-      let cn = vnoised(rotq(p.xz * (1.0 / 14.0)) + 2.7, 294u);
+      let cn = cvnd(rotq(p.xz * (1.0 / 14.0)) + 2.7, 294u);
       let cg2 = rotT(cn.yz) * (5.0 / 14.0) * wcc;
       crownG = vec3f(cg2.x, 0.0, cg2.y);
       canopy *= 1.0 + (0.3 * cn.x - 0.25 * sstep(-0.2, -0.6, cn.x)) * wcc;
@@ -1029,18 +1029,18 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       for (var j = -1; j <= 1; j++) {
         for (var i = -1; i <= 1; i++) {
           let ci = i32(cg.x) + i; let cj = i32(cg.y) + j;
-          let pt = (vec2f(f32(ci), f32(cj)) + 0.2 + 0.6 * vec2f(hf(ci, cj, 160u), hf(ci, cj, 161u))) * 5.5;
-          let d = length(p.xz - pt) / (5.5 * (0.62 + 0.35 * hf(ci, cj, 162u)));
+          let pt = (vec2f(f32(ci), f32(cj)) + 0.2 + 0.6 * vec2f(chf(ci, cj, 160u), chf(ci, cj, 161u))) * 5.5;
+          let d = length(p.xz - pt) / (5.5 * (0.62 + 0.35 * chf(ci, cj, 162u)));
           if (d < bdd) { bdd = d; bid = vec2i(ci, cj); }
         }
       }
-      let k = hf(bid.x, bid.y, 170u);
-      var cc = mix(vec3f(0.045, 0.08, 0.026), vec3f(0.08, 0.15, 0.045), hf(bid.x, bid.y, 171u));
-      cc = mix(cc, vec3f(0.11, 0.17, 0.05), sstep(0.7, 0.95, hf(bid.x, bid.y, 172u)) * 0.7); // fresh leaves, not lime
+      let k = chf(bid.x, bid.y, 170u);
+      var cc = mix(vec3f(0.045, 0.08, 0.026), vec3f(0.08, 0.15, 0.045), chf(bid.x, bid.y, 171u));
+      cc = mix(cc, vec3f(0.11, 0.17, 0.05), sstep(0.7, 0.95, chf(bid.x, bid.y, 172u)) * 0.7); // fresh leaves, not lime
       if (k < 0.02) { cc = mix(cc, vec3f(0.2, 0.11, 0.05), 0.6); }       // rare rust crown
       else if (k < 0.032) { cc = mix(cc, vec3f(0.36, 0.3, 0.32), 0.45); } // rare pale flowering crown, half blended
       else if (k < 0.045) { cc = mix(cc, vec3f(0.3, 0.28, 0.1), 0.45); }
-      let lc = 1.0 + 0.35 * vn(p.xz * (1.0 / 0.9), 173u) * bl(0.9, fp) + 0.15 * gd.x;
+      let lc = 1.0 + 0.35 * cvn(p.xz * (1.0 / 0.9), 173u) * bl(0.9, fp) + 0.15 * gd.x;
       let gap = sstep(0.7, 1.05, bdd);
       canopy = mix(canopy, cc * lc * (1.0 - 0.8 * gap), cfp);
     }
@@ -1061,7 +1061,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // ---- Aurora Ice: a broad glacier tongue between dark nunataks, snowfields (the brightest ground), bare cyan ice
   //      with medial moraines, crevasse and serac fields, a blue calving cliff, black-sand outwash, bergs ----
   if (wIce > 0.01) {
-    gCost += 8.0;
     let gl = mB.w;
     // flow: the broad downhill direction (64 m level), moraines run along it, ogives across it
     let cl = clipS(lb, p.xz);
@@ -1081,7 +1080,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // foliation: blue and white streaks drawn out along the flow
     let wfo = bl(6.0, fp);
     if (wfo > 0.0) {
-      let fo = vn(vec2f(acr * (1.0 / 6.0), along * (1.0 / 140.0)), 319u);
+      let fo = cvn(vec2f(acr * (1.0 / 6.0), along * (1.0 / 140.0)), 319u);
       ice = mix(ice, mix(ice * vec3f(0.75, 0.88, 1.0), ice * vec3f(1.2, 1.12, 1.05), sstep(-0.4, 0.4, fo)), 0.6 * wfo);
     }
     // medial moraines: dark rock-debris stripes along the flow, broken and of varied width
@@ -1104,7 +1103,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let ws = bl(0.9, fp) * snowOnIce;
     if (ws > 0.0) {
       let sq = vec2f(p.x * 0.8 + p.z * 0.6, -p.x * 0.6 + p.z * 0.8) * vec2f(1.0 / 0.9, 1.0 / 5.0);
-      let sn = vnoised(sq, 292u);
+      let sn = cvnd(sq, 292u);
       dg += vec3f(sn.y * (0.8 / 0.9) - sn.z * (0.6 / 5.0), 0.0, sn.y * (0.6 / 0.9) + sn.z * (0.8 / 5.0)) * 0.12 * ws * gl;
       ice *= 1.0 + 0.04 * sn.x * ws;
     }
@@ -1113,7 +1112,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     nun = mix(nun, snowC * 0.97, snowRock);
     // black-sand outwash: braided wet channels, stranded ice chunks near the water
     var sand = M3v.rgb * (0.8 + 0.4 * gd.x + 0.3 * nM);
-    let braid = 1.0 - sstep(0.04, 0.12, abs(vn(vec2f(acr * (1.0 / 35.0), along * (1.0 / 220.0)), 295u)));
+    let braid = 1.0 - sstep(0.04, 0.12, abs(cvn(vec2f(acr * (1.0 / 35.0), along * (1.0 / 220.0)), 295u)));
     let plain = sstep(4.0, 1.5, h) * sstep(-0.2, 0.3, h) * (1.0 - gl);
     let wetS = max(sstep(1.2, 0.2, h + 0.3 * nS), braid * plain * 0.8);
     var chunk = 0.0;
@@ -1131,7 +1130,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let berg = sstep(0.5, 0.6, bergM);
     let shelf = sstep(0.0, 0.08, bergM) * (1.0 - berg);
     let thin = (1.0 - sstep(0.5, 0.8, bergM)) * berg; // thin rim of the berg
-    var bc = mix(vec3f(0.6, 0.8, 0.9), vec3f(0.88, 0.94, 0.98), sstep(-0.2, 0.4, vn(vec2f(h * (1.0 / 0.7), u * 0.05), 293u)));
+    var bc = mix(vec3f(0.6, 0.8, 0.9), vec3f(0.88, 0.94, 0.98), sstep(-0.2, 0.4, cvn(vec2f(h * (1.0 / 0.7), u * 0.05), 293u)));
     bc = mix(bc, vec3f(0.18, 0.6, 0.76), max(thin, sstep(0.5, 0.85, slope)) * 0.7);
     ia = mix(ia, bc, berg);
     ia = mix(ia, vec3f(0.3, 0.75, 0.82), shelf);
@@ -1152,7 +1151,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // ---- Lumen Deep: near-black velvet ground, delta veins pulsing out of glowing sinkholes, amber lichen,
   //      pale teal faceted crystals with inner glow ----
   if (wLum > 0.01) {
-    gCost += 3.0;
     // near-black indigo velvet
     var lg = mix(M1v.rgb, vec3f(0.012, 0.01, 0.032), 0.7) * (0.75 + 0.35 * gd.x + 0.25 * nM);
     // amber-gold lichen: large soft patches (tens of metres) with a speckled edge: the complementary accent
@@ -1180,19 +1178,18 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     rough = mix(rough, mix(0.9, 0.18, cr), wLum);
     f0 = mix(f0, mix(0.03, 0.08, cr), wLum);
     sheen = wLum * (1.0 - cr);
-    if (fp < 0.1) { let fz = vnoised(p.xz * (1.0 / 0.07), 303u); dg += vec3f(fz.y, 0.0, fz.z) * 0.04 * bl(0.07, fp) * wLum; }
+    if (fp < 0.1) { let fz = cvnd(p.xz * (1.0 / 0.07), 303u); dg += vec3f(fz.y, 0.0, fz.z) * 0.04 * bl(0.07, fp) * wLum; }
   }
 
 
   // ---- Coral Atoll: white coral sand above and under the lagoon, a mottled coral reef flat and patch reefs
   //      (ochre, mauve, olive algae), darker coral down the drop-off, palm-green motus and a jungle volcanic core ----
   if (wAtoll > 0.01) {
-    gCost += 6.0;
     let sand = M3v.rgb * (0.92 + 0.1 * gd.x + 0.06 * nM);
     // (sand ripples and caustics on the lagoon floor are drawn through the water: composite.wgsl)
     var at = sand;
     // coral heads on the lagoon floor: dark blotches 3-15 m across
-    let chd = sstep(0.42, 0.7, vn(rotq(p.xz * (1.0 / 9.0)), 490u) + 0.3 * nS) * sstep(-1.0, -2.0, h) * sstep(-20.0, -8.0, h);
+    let chd = sstep(0.42, 0.7, cvn(rotq(p.xz * (1.0 / 9.0)), 490u) + 0.3 * nS) * sstep(-1.0, -2.0, h) * sstep(-20.0, -8.0, h);
     at = mix(at, vec3f(0.2, 0.15, 0.11) * (0.8 + 0.4 * gd.x), chd * 0.85);
     // reef: the shallow hard ground (reef flat, patch reef tops) between ~-3 m and the surface, mottled ochre-brown
     // at 2-20 m (the water over it turns it turquoise)
@@ -1224,14 +1221,13 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   //      curves, pale gold at the rim through orange to red-violet in the depths; the mesa is cream slickrock domes
   //      with cross-bed sets, cracks, potholes, sand pockets and juniper; the slot floors are soft orange sand ----
   if (wCanyon > 0.01) {
-    gCost += 9.0;
     let T10v = bfx(rwm, T10);
     // the local mesa surface (terrfn's hm without the dome swell): depth below it drives colour and the lip
-    let hmL = T10v.w + 22.0 * vn(p.xz * (1.0 / 300.0), 411u) + 5.0 * vn(p.xz * (1.0 / 60.0), 412u);
+    let hmL = T10v.w + 22.0 * cvn(p.xz * (1.0 / 300.0), 411u) + 5.0 * cvn(p.xz * (1.0 / 60.0), 412u);
     let rimD = M7v.y * max(hmL - h, 0.0);
     // how far down the slot this pixel is (0 rim .. 1 floor), from its own height: the baked slot mask steps from
     // texel to texel down a wall a few metres across
-    let depL = T10v.z * (0.85 + 0.3 * vn(p.xz * (1.0 / 420.0), 418u));
+    let depL = T10v.z * (0.85 + 0.3 * cvn(p.xz * (1.0 / 420.0), 418u));
     let fr = rimD / max(depL, 1.0);
     let slot = sstep(0.04, 0.2, fr) * sstep(0.02, 0.1, mB.z) * wCanyon;
     // the wall is told by the slot mask (terrfn's cut: 0 on the mesa, 1 on the floor), not by the slope, which
@@ -1243,14 +1239,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // lean from the scallops (+ lean tips the normal down, under an overhang)
     // the facing comes from the slot's own centre line (terrfn's noise zero lines), not the baked gradient, which
     // turns from texel to texel on a wall a few texels across
-    let mqv = 0.045 * vec2f(vn(p.xz * (1.0 / 85.0), 478u), vn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
-    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(vn(p.xz * (1.0 / 900.0), 413u), vn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
-    let sn1 = vnoised(sq1, 415u);
-    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(vn(p.xz * (1.0 / 380.0), 423u), vn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
-    let sn2 = vnoised(sq2, 425u);
+    let mqv = 0.045 * vec2f(cvn(p.xz * (1.0 / 85.0), 478u), cvn(p.xz * (1.0 / 85.0) + vec2f(5.0, 3.0), 479u));
+    let sq1 = p.xz * (1.0 / 520.0) + 0.35 * vec2f(cvn(p.xz * (1.0 / 900.0), 413u), cvn(p.xz * (1.0 / 900.0) + vec2f(3.0, 1.0), 414u)) + mqv;
+    let sn1 = cvnd(sq1, 415u);
+    let sq2 = p.xz * (1.0 / 210.0) + 0.3 * vec2f(cvn(p.xz * (1.0 / 380.0), 423u), cvn(p.xz * (1.0 / 380.0) + vec2f(7.0, 2.0), 424u)) + mqv * 2.4;
+    let sn2 = cvnd(sq2, 425u);
     let sd1 = abs(sn1.x) / max(length(sn1.yz) * (1.0 / 520.0), 1e-5);
     let sd2 = abs(sn2.x) / max(length(sn2.yz) * (1.0 / 210.0), 1e-5);
-    let use2 = sd2 < sd1 && vn(p.xz * (1.0 / 450.0), 426u) > 0.17;
+    let use2 = sd2 < sd1 && cvn(p.xz * (1.0 / 450.0), 426u) > 0.17;
     let sg = select(sn1.yz * sign(sn1.x), sn2.yz * sign(sn2.x), use2);
     let hd = -sg / max(length(sg), 1e-6);
     // how squarely the wall faces the eye: seen along a slot, any family of bed lines converges on its vanishing
@@ -1259,7 +1255,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // (3D: the contour coordinate u turns with the baked gradient, texel by texel, and would print blocks)
     let wN = vn3d(p * vec3f(1.0 / 12.0, 1.0 / 3.0, 1.0 / 12.0) + vec3f(31.0, 0.0, 17.0)).x;
     // beds: height warped by a slow wave along the wall, so the lines flow round the curves
-    let bw = h + 2.5 * vn(p.xz * (1.0 / 30.0), 470u) + 0.6 * vn(p.xz * (1.0 / 14.0), 471u) * bl(14.0, fp);
+    let bw = h + 2.5 * cvn(p.xz * (1.0 / 30.0), 470u) + 0.6 * cvn(p.xz * (1.0 / 14.0), 471u) * bl(14.0, fp);
     // cross-bedded, as Navajo sandstone is: the laminae of one set dip one way, those of the next another way, and
     // each set is a few metres thick and wanders in 3D, its base truncating the lines under it. Level beds running
     // the length of a slot are straight lines that all converge on the vanishing point: seen down the slot they drew
@@ -1291,12 +1287,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       grainN = g1.yzw * vec3f(1.0 / 1.6, 1.0 / 0.22, 1.0 / 1.6) * (0.02 * wgr);
     }
     ss *= (0.93 + (0.12 * bf + 0.07 * bm) * nearF * mix(1.0, wFace, wallW) + 0.05 * wN + 0.12 * grain) * mix(1.0, 0.75, sstep(15.0, 40.0, rimD));
-    ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, vn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
+    ss = mix(ss, ss * vec3f(1.08, 0.92, 0.85), sstep(0.3, 0.8, cvn(vec2f(p.x * 0.011 + bw * 0.12, p.z * 0.011), 472u)) * 0.5); // redder beds
     // scallops: the wall bulges and hollows in long flowing S-curves (a heightfield can't overhang, so the normal
     // does: a + y gradient tips the normal down), with fine grooves along the beds
     let lipZ = sstep(1.0, 4.0, rimD) * sstep(18.0, 7.0, rimD);
-    let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * vn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
-    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * vn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD) * mix(0.4, 1.0, wFace));
+    let flute = sin((rimD + 0.15 * dot(p.xz, vec2f(0.6, 0.8)) + 2.0 * wN) * (6.2832 / 11.0) + 1.5 * cvn(p.xz * (1.0 / 40.0), 482u)); // (dipping and wavering: level flutes ran down the slot as rays)
+    let lean = wallW * (0.55 * lipZ * (0.6 + 0.4 * cvn(p.xz * (1.0 / 25.0), 483u)) + 0.55 * flute * sstep(6.0, 14.0, rimD) * mix(0.4, 1.0, wFace));
     let grv = wallW * (0.12 * mix(cos(bwA * (6.2832 / 1.7)), cos(bwB * (6.2832 / 1.5)), sB) * bl(1.7, fp) + 0.04 * mix(cos(bwA * (6.2832 / 0.45)), cos(bwB * (6.2832 / 0.45)), sB) * bl(0.45, fp * 2.5));
     dg += vec3f(0.0, (lean + grv) * wCanyon, 0.0);
     // (and it rounds into the floor at the base, so the floor's sawtooth edge meets a wall lit like the floor)
@@ -1317,23 +1313,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // height plus that dip: lines that wrap round the domes, a few metres to tens of metres apart, soft, and worn away
     // in places. Two sets with their own dips meet at a wavy boundary that truncates the lines. (Each set's band is
     // made on its own and the bands are blended: blending the dips would pack hundreds of lines into the boundary.)
-    let setS = sstep(-0.12, 0.12, vn(p.xz * (1.0 / 110.0), 496u));
-    let xw = 1.0 * vn(p.xz * (1.0 / 40.0), 498u) + 2.0 * vn(p.xz * (1.0 / 160.0), 497u);
+    let setS = sstep(-0.12, 0.12, cvn(p.xz * (1.0 / 110.0), 496u));
+    let xw = 1.0 * cvn(p.xz * (1.0 / 40.0), 498u) + 2.0 * cvn(p.xz * (1.0 / 160.0), 497u);
     let lamA = h + dot(p.xz, vec2f(0.83, 0.56)) * 0.09 + xw;
     let lamB = h + dot(p.xz, vec2f(-0.6, 0.8)) * 0.12 + xw;
     let xB = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 3.6)), sin(lamB * (6.2832 / 2.9)), setS);
     let xb = 0.5 + 0.5 * mix(sin(lamA * (6.2832 / 0.9)), sin(lamB * (6.2832 / 0.8)), setS);
-    let crust = sstep(0.1, 0.7, vn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM);
-    let wear = sstep(-0.3, 0.4, vn(p.xz * (1.0 / 70.0), 604u)) * (1.0 - 0.7 * crust);
-    let orng = sstep(-0.3, 0.7, vn(p.xz * (1.0 / 140.0), 475u));
+    let crust = sstep(0.1, 0.7, cvn(p.xz * (1.0 / 45.0), 602u) + 0.3 * nM);
+    let wear = sstep(-0.3, 0.4, cvn(p.xz * (1.0 / 70.0), 604u)) * (1.0 - 0.7 * crust);
+    let orng = sstep(-0.3, 0.7, cvn(p.xz * (1.0 / 140.0), 475u));
     var sr = mix(M2v.rgb * 0.92, mix(M2v.rgb, M1v.rgb, 0.7),
       clamp(0.12 + 0.5 * orng + wear * (0.42 * xB * bl(30.0, fp) + 0.12 * xb * bl(8.0, fp)) - 0.14, 0.0, 1.0));
     sr *= 0.95 + 0.1 * gd.x + 0.08 * nM;
     sr = mix(sr, sr * vec3f(0.74, 0.66, 0.62), crust * 0.55); // weathered grey-brown crust
-    let crk = (sstep(0.05, 0.0, abs(vn(p.xz * (1.0 / 18.0), 499u))) * bl(4.0, fp) +
-      0.6 * sstep(0.04, 0.0, abs(vn(rotq(p.xz * (1.0 / 6.0)), 477u))) * bl(1.5, fp)) * sstep(-0.2, 0.3, nM);
+    let crk = (sstep(0.05, 0.0, abs(cvn(p.xz * (1.0 / 18.0), 499u))) * bl(4.0, fp) +
+      0.6 * sstep(0.04, 0.0, abs(cvn(rotq(p.xz * (1.0 / 6.0)), 477u))) * bl(1.5, fp)) * sstep(-0.2, 0.3, nM);
     sr *= 1.0 - 0.4 * min(crk, 1.0);
-    let pot = sstep(0.62, 0.72, vn(rotq(p.xz * (1.0 / 5.0)) + 2.3, 473u)) * sstep(0.0, 0.4, nS) * bl(2.0, fp);
+    let pot = sstep(0.62, 0.72, cvn(rotq(p.xz * (1.0 / 5.0)) + 2.3, 473u)) * sstep(0.0, 0.4, nS) * bl(2.0, fp);
     sr = mix(sr, M1v.rgb * 0.45, pot * 0.8);
     let sandP = sstep(0.04, 0.22, conc + 0.12 * nS);
     sr = mix(sr, M3v.rgb * (0.95 + 0.1 * gd.x), sandP);
@@ -1345,10 +1341,10 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let jq = p.xz * (1.0 / 11.0);
     let jc = floor(jq);
     let ci = i32(jc.x); let cj = i32(jc.y);
-    let jo = vec2f(hf(ci, cj, 605u), hf(ci, cj, 606u)) * 0.7 + 0.15;
-    let jr = (0.1 + 0.11 * hf(ci, cj, 607u)) * 11.0;
+    let jo = vec2f(chf(ci, cj, 605u), chf(ci, cj, 606u)) * 0.7 + 0.15;
+    let jr = (0.1 + 0.11 * chf(ci, cj, 607u)) * 11.0;
     let jd = length((jq - jc - jo) * 11.0);
-    let jOn = step(hf(ci, cj, 608u), 0.32 * sstep(-0.5, 0.2, vn(p.xz * (1.0 / 200.0), 474u)) + 0.3 * sandP) * top * (1.0 - slot);
+    let jOn = step(chf(ci, cj, 608u), 0.32 * sstep(-0.5, 0.2, cvn(p.xz * (1.0 / 200.0), 474u)) + 0.3 * sandP) * top * (1.0 - slot);
     let Ls = FR.sun.xz / max(length(FR.sun.xz), 1e-3);
     let jsd = length((jq - jc - jo) * 11.0 + Ls * jr * 0.9);
     let jSh = sstep(jr * 1.15, jr * 0.6, jsd) * jOn * bl(2.0 * jr, fp);
@@ -1367,7 +1363,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   //      larch and pine forest on the lower slopes, granite (pale grey-orange, vertical joints) above, snow on the
   //      gentle high ground and blue-white hanging glaciers ----
   if (wAlp > 0.01) {
-    gCost += 9.0;
     let hz = h + 40.0 * nL + 15.0 * nM;
     // meadow
     var mead = M0v.rgb * (0.85 + 0.2 * nL + 0.15 * gd.x);
@@ -1376,7 +1371,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     mead = mix(mead, mead * 0.72, sstep(0.15, 0.5, conc) * 0.5);                         // damp hollows
     let wb = bl(2.5, fp);
     if (wb > 0.0) { // scattered boulders
-      let bd = sstep(0.7, 0.8, vn(rotq(p.xz * (1.0 / 2.5)), 487u) + 0.15 * nS);
+      let bd = sstep(0.7, 0.8, cvn(rotq(p.xz * (1.0 / 2.5)), 487u) + 0.15 * nS);
       mead = mix(mead, M1v.rgb * (1.05 + 0.2 * gd.x), bd * wb * 0.85);
     }
     // forest: dense dark conifer clumps with gaps, a few golden larch
@@ -1385,14 +1380,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
     if (wtr > 0.0 && fz > 0.01) {
-      let cl = vn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * vn(p.xz * (1.0 / 5.0), 484u) * bl(5.0, fp);
+      let cl = cvn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * cvn(p.xz * (1.0 / 5.0), 484u) * bl(5.0, fp);
       forest = mix(vec3f(0.06, 0.09, 0.04), vec3f(0.025, 0.04, 0.02), sstep(-0.5, 0.6, cl) * wtr);
-      forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, vn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
+      forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, cvn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
     let fd = fz * sstep(-0.9, -0.55, nM + 0.4 * nL); // a continuous dark belt with a few clearings
     // a bumpy canopy: crowns catch light on their sun side (a normal, so it reads at distance too)
     let wcn = bl(7.0, fp);
-    if (wcn > 0.0 && fd > 0.01) { let cn = vnoised(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
+    if (wcn > 0.0 && fd > 0.01) { let cn = cvnd(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
     var ac = mix(mead, forest, fd);
     // granite: grey with a faint warm cast and dark water streaks down the fall line
     var gr = M1v.rgb * (0.8 + 0.2 * nM * sstep(0.5, 0.3, slope) + 0.15 * gd.x) * mix(1.0, rd.x, 0.8);
@@ -1405,7 +1400,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // ribs and runnels down the faces at 10-40 m (a normal: reads where the mesh is too coarse for them)
     let wrb = bl(24.0, fp);
     if (wrb > 0.0 && rockA > 0.01) {
-      let rn = vnoised(rotq(p.xz * (1.0 / 24.0)) + vec2f(0.0, p.y * (1.0 / 60.0)), 447u);
+      let rn = cvnd(rotq(p.xz * (1.0 / 24.0)) + vec2f(0.0, p.y * (1.0 / 60.0)), 447u);
       dg += vec3f(rn.y, 0.0, rn.z) * 0.6 * rockA * wrb * wAlp; // (the 10 m runnels are the fracture's 10 m octave now)
     }
     // scree fans and moraine at the foot of the walls
@@ -1416,8 +1411,8 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     // steep faces
     let wsn = bl(20.0, fp);
     var sR = 0.0; // ragged edge: snow holds in hollows and on ledges at 5-20 m
-    if (wsn > 0.0) { sR = (vn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * vn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp) +
-      0.25 * vn(rotq(p.xz * (1.0 / 2.5)), 609u) * bl(2.5, fp)) * wsn; }
+    if (wsn > 0.0) { sR = (cvn(p.xz * (1.0 / 20.0) + vec2f(p.y * (1.0 / 25.0), 0.0), 449u) + 0.5 * cvn(p.xz * (1.0 / 6.0), 450u) * bl(6.0, fp) +
+      0.25 * cvn(rotq(p.xz * (1.0 / 2.5)), 609u) * bl(2.5, fp)) * wsn; }
     // (the edge follows the gullies: concavity at two scales, and on the faces a noise stretched down the fall line
     // that draws couloir fingers and bare ribs between them, not the round outline of a broad height noise)
     var sV = 0.0;
@@ -1427,9 +1422,9 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
         0.5 * vn3d(p * vec3f(1.0 / 9.0, 1.0 / 60.0, 1.0 / 9.0) + vec3f(1.0, 3.0, 7.0)).x * bl(9.0, fp)) * wsv;
     }
     // (and the large couloirs and ragged lobes at 45-120 m, which still read from far off and in the coarse bake)
-    let sR45 = vn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u) * bl(45.0, fp) +
+    let sR45 = cvn(rotq(p.xz * (1.0 / 45.0)) + vec2f(0.0, p.y * (1.0 / 40.0)), 610u) * bl(45.0, fp) +
       0.8 * vn3d(p * vec3f(1.0 / 70.0, 1.0 / 320.0, 1.0 / 70.0) + vec3f(2.0, 5.0, 3.0)).x * sstep(0.15, 0.35, slope) +
-      0.6 * vn(rotq(p.xz * (1.0 / 120.0)) + 1.7, 611u);
+      0.6 * cvn(rotq(p.xz * (1.0 / 120.0)) + 1.7, 611u);
     // a wide margin of thinning cover, broken by the small-scale noise into a dusting with rock showing through
     // (the cover itself is altitude with a gully reach: its outline must not be the shape of the snow, or the
     // noise in it prints round patches; the shapes come from the ledges, couloirs and caps below)
@@ -1442,6 +1437,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var snowF = 0.0;
     if (cover > 0.01) {
       let ex = vec2f(1.0, 0.0); let ez = vec2f(0.0, 1.0);
+      gCost += 1.0; // four height gathers
       let g80 = vec2f(clipH(l0, p.xz + ex * 80.0) - clipH(l0, p.xz - ex * 80.0), clipH(l0, p.xz + ez * 80.0) - clipH(l0, p.xz - ez * 80.0)) * (1.0 / 160.0);
       let s80 = length(g80); // tangent of the slope over 80 m
       // (the 24 m slope is the clip level's own gradient now: the ledges come from the rock's facets, so the 24 m
@@ -1493,14 +1489,14 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       let wd = vec2f(0.83, 0.55); let wp = vec2f(-wd.y, wd.x);
       let wDr = bl(26.0, fp);
       if (wDr > 0.0) {
-        let dn = vnoised(vec2f(dot(p.xz, wp) * (1.0 / 70.0), dot(p.xz, wd) * (1.0 / 26.0)), 452u);
+        let dn = cvnd(vec2f(dot(p.xz, wp) * (1.0 / 70.0), dot(p.xz, wd) * (1.0 / 26.0)), 452u);
         let gD = (wp * (dn.y / 70.0) + wd * (dn.z / 26.0)) * 4.0;
         dg += vec3f(gD.x, 0.0, gD.y) * snowF * wDr;
         scour = sstep(0.25, 0.75, dn.x + 0.3 * nS) * wDr;
       }
       let wSg = bl(2.2, fp);
       if (wSg > 0.0) {
-        let sg = vnoised(vec2f(dot(p.xz, wp) * (1.0 / 2.2), dot(p.xz, wd) * (1.0 / 9.0)), 453u);
+        let sg = cvnd(vec2f(dot(p.xz, wp) * (1.0 / 2.2), dot(p.xz, wd) * (1.0 / 9.0)), 453u);
         let gS = (wp * (sg.y / 2.2) + wd * (sg.z / 9.0)) * 0.16;
         dg += vec3f(gS.x, 0.0, gS.y) * snowF * wSg * (0.4 + 0.6 * scour);
       }
@@ -1512,7 +1508,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     var ice = mix(vec3f(0.62, 0.72, 0.8), M2v.rgb * 0.9, sstep(0.0, 0.6, nM + 0.3 * nS));
     let wcv = bl(9.0, fp);
     if (wcv > 0.0 && gl > 0.01) {
-      let cv = vn(vec2f(u * (1.0 / 60.0), dot(p.xz, down) * (1.0 / 9.0)), 485u);
+      let cv = cvn(vec2f(u * (1.0 / 60.0), dot(p.xz, down) * (1.0 / 9.0)), 485u);
       ice = mix(ice, vec3f(0.16, 0.26, 0.36), (1.0 - sstep(0.02, 0.07, abs(cv))) * wcv * 0.8);
     }
     ac = mix(ac, ice, gl);
@@ -1547,7 +1543,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     flatN = max(flatN, sw.x * 0.6);
     foamS = sw.y;
     let pool = rockW * sstep(0.3, 0.12, slope) * sstep(-0.2, 0.3, h) * sstep(1.8, 1.2, h)
-             * sstep(0.2, 0.45, vn(p.xz * (1.0 / 3.5), 569u) + 0.35 * nS);
+             * sstep(0.2, 0.45, cvn(p.xz * (1.0 / 3.5), 569u) + 0.35 * nS);
     alb = mix(alb, vec3f(0.015, 0.035, 0.04) + alb * 0.35, pool);
     wet = max(wet, pool); rough = mix(rough, 0.04, pool); flatN = max(flatN, pool);
   }
@@ -1556,7 +1552,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let gw = groundWet() * (1.0 - wIce) * (1.0 - wSalt);
   if (gw > 0.01) {
     wet = max(wet, gw * (0.6 + 0.4 * sstep(0.0, 0.3, conc)));
-    let pud = sstep(0.08, 0.025, slope) * sstep(0.55, 0.8, gw + 0.5 * conc + 0.25 * vn(p.xz * (1.0 / 4.0), 570u) + 0.1 * nS);
+    let pud = sstep(0.08, 0.025, slope) * sstep(0.55, 0.8, gw + 0.5 * conc + 0.25 * cvn(p.xz * (1.0 / 4.0), 570u) + 0.1 * nS);
     alb = mix(alb, alb * 0.5, pud);
     wet = max(wet, pud); flatN = max(flatN, pud);
     rough = mix(rough, mix(0.03, 0.2, rainNow()), pud);
@@ -1658,12 +1654,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     col += vec3f(0.1, 0.55, 0.7) * iceThin * (sunC * wrap * 0.25 + skyUp * 0.3) * ao; // light through thin ice
     if (iceSnow > 0.01 && fp < 0.25) {
       let gc = floor(p.xz * 6.0);
-      let gh = hf(i32(gc.x), i32(gc.y), 296u);
+      let gh = chf(i32(gc.x), i32(gc.y), 296u);
       let gpos = length(p.xz * 6.0 - gc - 0.5);
       let vb = floor(dot(V, vec3f(37.0, 23.0, 29.0)) * 2.0); // view bucket: glints switch as the camera moves
-      let tw = hf(i32(gc.x) + i32(vb), i32(gc.y), 297u);
+      let tw = chf(i32(gc.x) + i32(vb), i32(gc.y), 297u);
       let gl1 = select(0.0, 1.0, gh < 0.06) * sstep(0.22, 0.05, gpos) * bl(0.17, fp) * step(0.82, tw);
-      let gn2 = normalize(n + 0.5 * vec3f(hf(i32(gc.x), i32(gc.y), 298u) - 0.5, 0.0, hf(i32(gc.x), i32(gc.y), 299u) - 0.5));
+      let gn2 = normalize(n + 0.5 * vec3f(chf(i32(gc.x), i32(gc.y), 298u) - 0.5, 0.0, chf(i32(gc.x), i32(gc.y), 299u) - 0.5));
       let spk = pow(max(dot(reflect(-V, gn2), L), 0.0), 24.0) * sh * horizon;
       col += (sunC * spk * 6.0 + skyUp * 0.3) * gl1 * iceSnow; // crystal facets mirroring the key light
     }

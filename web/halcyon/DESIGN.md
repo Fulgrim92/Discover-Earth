@@ -222,6 +222,7 @@ web/halcyon/
   tools/shots/*.json     step lists: per-realm hero views, stereo, fly-throughs
   tools/alloc.mjs        the zero-allocation gate (scripted frame loop, --trace-gc + sampling heap profile)
   tools/bench.mjs        headless smoke test of ?bench=1 (report shape, GPU timer readback)
+  tools/tcost.mjs        terrain shading work per camera (tcost=1) or repeated timing of the terrain shade pass
   tools/dyntest.mjs      dynamic-resolution controller against synthetic GPU-time feeds (node, no browser)
   tools/readytest.mjs    __halcyon.ready outside shot mode, start overlay progress while pipelines compile
   tools/play.mjs         scripted flights (?script=) -> frames + contact sheet; --dry runs the sim in node
@@ -239,7 +240,14 @@ for a fixed internal 1920x1080). The report also splits the frame and pass times
 statistics without frame 0 (`afterFirst`: frame 0 bakes every clip level and the realm map at once). `off=<names>` switches costs off one by one (flora, fauna, particles, tshadow,
 tdetail, tao, fshadow, clouds, cloudshadow, water, rings, drone, msaa, or `all`): bits in `Frame.flags`, named
 `OFF_*` in common.wgsl. `split=1` splits the opaque pass into terrain / flora / fauna and times each (`gpuPassMs`
-opaque = terrain + sky + drone); it adds an MSAA store and load per split, so compare totals with `split=0`. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
+opaque = terrain + sky + drone); it adds an MSAA store and load per split, so compare totals with `split=0`.
+Terrain shading cost: `tcost=1` counts each pixel's work in the deferred terrain pass (`gCost` in terrain.wgsl: a 2D
+value noise with derivatives is 1 unit, a 3D noise 2.2, a hash 0.22, fetches and lighting a fixed 10) and its
+8x8-tile maximum, the work a GPU wave runs; the bench report gives it per segment (`tshadeWork`), with `fph=1080` a
+small SwiftShader run does the per-pixel work of 1080p. `tools/tcost.mjs` reports it per camera (`--work`) or times the
+pass repeatedly (`reps=`, `tvars=`). SwiftShader runs both sides of every branch, so its pass times measure the code a
+pixel could run, not what it skips: a skipped noise saves time only on a real GPU, and only the work count shows it.
+Calibrate on the reference PC: tshade ms / tshadeWork units over the bench route. Shader compile errors and uncaptured GPU errors must surface in `__halcyon.error` and fail the shot.
 
 Headless Chromium flags that work here: `--enable-unsafe-webgpu --enable-features=Vulkan --use-angle=swiftshader
 --use-webgpu-adapter=swiftshader --ignore-gpu-blocklist`. SwiftShader is a CPU rasteriser: expect seconds per frame;

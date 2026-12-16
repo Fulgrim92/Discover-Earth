@@ -26,6 +26,10 @@
 //                    (OFF_* in common.wgsl); off=all switches everything off
 //   split=1          opaque pass split into terrain / flora / fauna passes, timed separately (TS_FLORA, TS_FAUNA;
 //                    costs an extra MSAA store and load per split, so totals read a little high)
+//   tcost=1          terrain shading work estimate (fx/terrain.js): per-pixel gCost units of fsShade and their
+//                    8x8-tile maximum (what a GPU wave runs) read back each frame -> H.tcost and the bench report's
+//                    tshadeWork; allocates, so bench and shots only. fph=<rows>: terrain detail footprints as on a
+//                    <rows>-row target (fph=1080 on a small software-rendered frame does 1080p per-pixel work)
 //   bench=1          renders at a fixed 1920x1080 canvas (w=, h= override) with dynamic resolution on (dynres=0: off)
 //   VR (src/xr.js): an Enter VR control (also V, gamepad d-pad left) wherever navigator.xr exists.
 //   xrmock=1|2       fake WebXR + XRGPUBinding (src/xrmock.js): 1 texture-array layer, 2 side-by-side; with shot=1
@@ -33,7 +37,8 @@
 //                    xrhead=x,y,z,yaw,pitch, xrsticks=lx,ly,rx,ry, xrw/xrh (eye size), xrscript=1 (moving head/sticks),
 //                    xrvig=<0..1> (force the FPV comfort vignette, shots); xrenter=1 enters VR at once (alloc gate)
 // Debug: dbg=1 no water, 2 terrain albedo, 3 sun shadow, 4 terrain normal, 5 water reflection only, 6 water
-// refraction only, 7 water normal, 8 no fog, 9 no clouds. staged=1 (+verbose=1) times each pass of a static shot separately.
+// refraction only, 7 water normal, 8 no fog, 9 no clouds. staged=1 (+verbose=1) times each pass of a static shot separately
+// (reps=<n>, tvars=<masks>: repeated terrain shade timing, tools/tcost.mjs).
 import { G, H, fail, initDevice, Unsupported, bgl, bindGroup, tex, buffer, FRAME_FLOATS, VIEW_FLOATS, FO, VO, pipelinesReady,
   setTimerBase, tsBoth, TS_TSHADE, TS_ATMO, TS_RMAP, TS_FPREP, TS_BAKE, TS_OPAQUE, TS_CLOUDS, TS_COMPOSITE, TS_FX, TS_BLOOM, TS_FINAL, TS_LIFE, TS_WEATHER,
   TS_FLORA, TS_FAUNA } from './gpu.js';
@@ -94,6 +99,7 @@ if (P.bench && !P.script) P.script = 'bench';
 // bench: a fixed 1920x1080 canvas whatever the window, so runs on different screens compare
 if (P.bench && !P.w) { P.w = 1920; P.h = 1080; P.benchFixed = true; }
 P.split = num('split', 0) > 0;
+P.fph = num('fph', 0);
 P.xrmock = num('xrmock', 0) | 0;
 P.xrenter = P.xrmock > 0 && (P.shot || P.alloc || num('xrenter', 0) > 0);
 
@@ -440,6 +446,7 @@ function viewFromCam(v) {
 const vq = new Float32Array(4);
 // View uniforms from v.pose (eye position + camera quaternion, -Z forward) and either v.proj (useProj = 1, e.g. an
 // XRView projection; must be symmetric for viewRay) or a reverse-Z perspective from v.fovY and the viewport aspect.
+let tprofMask = 0; // terrain.wgsl tprof switches for the staged timing rounds (0 outside them)
 function writeView(v) {
   const a = v.data;
   vq[0] = v.pose[3]; vq[1] = v.pose[4]; vq[2] = v.pose[5]; vq[3] = v.pose[6];
@@ -461,7 +468,9 @@ function writeView(v) {
   a[VO.ofs] = v.vx; a[VO.ofs + 1] = v.vy; a[VO.ofs + 2] = v.vw; a[VO.ofs + 3] = v.vh;
   // off-axis centre (XR projections are asymmetric; see math.js mat4XRToRevZ and common.wgsl viewRay)
   a[VO.skew] = v.useProj ? v.proj[8] / v.proj[0] : 0; a[VO.skew + 1] = v.useProj ? v.proj[9] / v.proj[5] : 0;
-  a[VO.skew + 2] = 0; a[VO.skew + 3] = 0;
+  // z: the terrain detail footprint scale (terrain.wgsl fpScale): 1, or with fph=<rows> the footprint of a
+  // fph-row target (measuring the per-pixel work of a 1080p frame on a small software-rendered one: fph=1080)
+  a[VO.skew + 2] = P.fph > 0 ? tg.h / P.fph : 1; a[VO.skew + 3] = tprofMask; // w: profiling switches (staged tvars=)
   // anchor for camera-centred grids: the head in VR (xr.fillView), the flat camera otherwise (?stereo=1 too)
   if (XRI[0]) { a[VO.anc] = v.anc[0]; a[VO.anc + 1] = v.anc[1]; a[VO.anc + 2] = v.anc[2]; a[VO.anc + 3] = v.anc[3]; }
   else { a[VO.anc] = cam[0]; a[VO.anc + 1] = cam[1]; a[VO.anc + 2] = cam[2]; a[VO.anc + 3] = 0; }
@@ -613,7 +622,7 @@ function renderFrame(bakeAll) {
   perf.frameEnd(enc, slot);
   CMD[0] = enc.finish();
   G.queue.submit(CMD);
-  perf.afterSubmit(); clouds.afterSubmit(); // clouds: march-cost readback (steps=1 only)
+  perf.afterSubmit(); clouds.afterSubmit(); terrain.afterSubmit(); // readbacks: clouds steps=1, terrain tcost=1 only
   if (MAX_INFLIGHT > 0) { FL.n++; G.queue.onSubmittedWorkDone().then(FL.done, FL.done); }
   frameNo++;
   H.frame = frameNo;
@@ -1064,19 +1073,43 @@ async function realmCheck() {
 // verbose shot mode: run each stage of view 0 as its own submit and log its time (finds slow or crashing passes)
 async function stagedFrame() {
   const v = ctx.views[0];
-  const log = async (name, fn) => {
+  // reps=<n>: time the terrain shade stage n times and keep the median and the minimum (tools/tcost.mjs). With
+  // tvars=<m0>,<m1>,... each round runs it once per mask in View.skew.w (terrain.wgsl tprof: profiling switches, 0 in
+  // play), interleaved, so the variants share whatever the host does meanwhile. The stage adds into its target, so
+  // the picture draws brighter: the timings are the point here, not the picture.
+  const reps = Math.max(1, num('reps', 1) | 0);
+  const masks = Q.has('tvars') ? Q.get('tvars').split(',').map((x) => +x) : [0];
+  H.stages = {};
+  const once = async (fn) => {
     const t0 = performance.now();
     const enc = G.device.createCommandEncoder();
     fn(enc);
     G.queue.submit([enc.finish()]);
     await G.queue.onSubmittedWorkDone();
-    console.log('stage ' + name + ' ' + Math.round(performance.now() - t0) + ' ms');
+    return performance.now() - t0;
   };
+  const keep = (name, ts) => {
+    ts.sort((a, b) => a - b);
+    H.stages[name] = ts[ts.length >> 1];
+    H.stages[name + ' min'] = ts[0];
+    console.log('stage ' + name + ' ' + Math.round(H.stages[name]) + ' ms');
+  };
+  const log = async (name, fn) => keep(name, [await once(fn)]);
   viewFromCam(v);
   writeView(v);
   await log('flora', (enc) => flora.prepare(ctx, enc, v));
   await log('opaque', (enc) => { const p = enc.beginRenderPass(opaqueDesc); drone.drawBody(ctx, p, v); terrain.draw(ctx, p, v); flora.draw(ctx, p, v); fauna.draw(ctx, p, v); p.end(); });
-  await log('terrain shade', (enc) => terrain.shade(ctx, enc, v));
+  const tv = masks.map(() => []);
+  for (let r = 0; r < reps; r++) {
+    for (let k = 0; k < masks.length; k++) {
+      const m = (k + r) % masks.length; // each round starts at the next variant (no first-in-round bias)
+      tprofMask = masks[m]; writeView(v);
+      tv[m].push(await once((enc) => terrain.shade(ctx, enc, v)));
+    }
+  }
+  tprofMask = 0; writeView(v);
+  keep('terrain shade', tv[0]);
+  for (let m = 1; m < masks.length; m++) keep('terrain shade ' + m, tv[m]);
   await log('clouds', (enc) => clouds.draw(ctx, enc, v));
   await log('composite', (enc) => composite.draw(ctx, enc, v));
   await log('particles', (enc) => particles.draw(ctx, enc, v));
