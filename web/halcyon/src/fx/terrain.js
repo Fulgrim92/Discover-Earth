@@ -72,8 +72,12 @@ export function init(ctx) {
     ...[2, 3, 4, 5].map((b) => ({ binding: b, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d-array' } })),
     ...(tcOn ? [{ binding: 6, visibility: vis, buffer: { type: 'storage' } }] : [])] });
   const add = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } };
+  // trg=<realm ids> (bench experiment, terrain.wgsl TRG): the shade pipeline compiled for those realms only
+  const trgQ = new URLSearchParams(location.search).get('trg');
+  let trgMask = 0xffffffff;
+  if (trgQ) { trgMask = 0; for (const r of trgQ.split(',')) trgMask |= 1 << (+r); trgMask >>>= 0; }
   pShade = pipeline({ label: 'terrain shade', module: mod, vs: 'vsFull', fs: 'fsShade', layouts: [ctx.bgl0, clip.bgl, bglShade],
-    targets: [{ format: 'rgba16float', blend: add }] });
+    targets: [{ format: 'rgba16float', blend: add }], constants: trgQ ? { TRG: trgMask } : undefined });
   // the material bake (terrain.wgsl fsMatBake, encoded by clipmap.js bakeLevel): the same source with matFetch
   // stubbed out, since that pass writes the textures matFetch reads
   const a = src.indexOf(';', src.indexOf('MAT_FETCH_BEGIN')) + 1, b = src.lastIndexOf('const', src.indexOf('MAT_FETCH_END'));

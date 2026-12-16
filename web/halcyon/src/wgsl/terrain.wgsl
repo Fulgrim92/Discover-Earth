@@ -58,6 +58,12 @@ fn bfx(r: RWt, f: u32) -> vec4f {
 // profiling switches (View.skew.w; main.js staged tvars=, tools/tcost.mjs): 0 in play
 fn tprof(b: u32) -> bool { return (u32(VW.skew.w) & b) != 0u; }
 
+// Realm-group specialisation experiment (URL trg=<realm ids>, fx/terrain.js; bench only): the deferred shade pipeline
+// is compiled with TRG holding only those realms' bits, so the other realms' material blocks are constant-false and
+// the compiler drops them: if the shade pass is limited by register pressure (one VGPR budget for the largest of all
+// realm paths), a frame that shows only those realms runs faster with the same picture. All bits set in play.
+override TRG: u32 = 0xffffffffu;
+fn trg(w: f32, r: u32) -> f32 { return select(0.0, w, ((TRG >> r) & 1u) != 0u); }
 // band-limit weight for a feature of wavelength lam (m) at pixel footprint fp (m)
 fn bl(lam: f32, fp: f32) -> f32 { return sstep(1.5 * fp, 4.0 * fp, lam); }
 
@@ -548,21 +554,6 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   // a pixel of the camera's own pure realm (main.js FR.mc[9].w) has the camera row's light: read once per frame from
   // the uniform block, key light included (no per-pixel sun and moon trig)
   let camP = rw.id[1] < 0 && f32(rw.id[0]) == FR.mc[9].w;
-  var S0v = FR.row[S0]; var S1v = FR.row[S1]; var S2v = FR.row[S2]; var S3v = FR.row[S3];
-  var S5v = FR.row[S5]; var S6v = FR.row[S6]; var S7v = FR.row[S7];
-  if (!camP) {
-    S0v = bfx(rw, S0); S1v = bfx(rw, S1); S2v = bfx(rw, S2); S3v = bfx(rw, S3);
-    S5v = bfx(rw, S5); S6v = bfx(rw, S6); S7v = bfx(rw, S7);
-  }
-  // far ground takes the light of the sky the camera sees (the camera realm's row): a neighbour realm on the horizon
-  // is not sunlit under this realm's night sky (no pale sunlit pillars on the Aurora Ice horizon)
-  let fcam = sstep(1500.0, 4000.0, dist);
-  if (fcam > 0.0 && !camP) {
-    S0v = mix(S0v, FR.row[S0], fcam); S1v = mix(S1v, FR.row[S1], fcam); S2v = mix(S2v, FR.row[S2], fcam);
-    S3v = mix(S3v, FR.row[S3], fcam); S5v = mix(S5v, FR.row[S5], fcam); S6v = mix(S6v, FR.row[S6], fcam);
-    S7v = mix(S7v, FR.row[S7], fcam);
-  }
-
   // breakup noise at three scales
   // (nL and nM are baked into the shade layer: 0 noise evaluations here)
   let nL = sd0.z * 2.0 - 1.0;
@@ -578,13 +569,13 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let u = dot(p.xz, tng);
 
   // realm skin weights: already shaped into drifting tongues by driftW (no thresholds, no outcrop noise)
-  let wPaint = M4v.x;
-  let wSalt = M4v.y;
-  let wStone = M4v.z;
-  let wIce = M4v.w;
-  let wLum = M5v.x;
-  let wHome = M5v.z;
-  let wAtoll = M7v.x; let wCanyon = M7v.y; let wAlp = M7v.z; // wave 1 realms (DESIGN 13)
+  let wPaint = trg(M4v.x, 1u);
+  let wSalt = trg(M4v.y, 2u);
+  let wStone = trg(M4v.z, 3u);
+  let wIce = trg(M4v.w, 4u);
+  let wLum = trg(M5v.x, 5u);
+  let wHome = trg(M5v.z, 0u);
+  let wAtoll = trg(M7v.x, 6u); let wCanyon = trg(M7v.y, 7u); let wAlp = trg(M7v.z, 8u); // wave 1 realms (DESIGN 13)
 
   // material outputs (off=tmat leaves them at these constants and skips the whole material section)
   var dg = vec3f(0.0); // detail height gradient (world)
@@ -1673,6 +1664,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   n = normalize(mix(n, vec3f(0.0, 1.0, 0.0), flatN));
   if (gWallN.w > 0.0) { n = normalize(mix(n, gWallN.xyz, gWallN.w)); }
   if (dot(n, V) < 0.02) { n = normalize(n + V * (0.02 - dot(n, V))); }
+
+  // the realm rows of the light, read here and not before the material: held through it they were 28 more live
+  // registers in the largest stretch of the shader (same values)
+  var S0v = FR.row[S0]; var S1v = FR.row[S1]; var S2v = FR.row[S2]; var S3v = FR.row[S3];
+  var S5v = FR.row[S5]; var S6v = FR.row[S6]; var S7v = FR.row[S7];
+  if (!camP) {
+    S0v = bfx(rw, S0); S1v = bfx(rw, S1); S2v = bfx(rw, S2); S3v = bfx(rw, S3);
+    S5v = bfx(rw, S5); S6v = bfx(rw, S6); S7v = bfx(rw, S7);
+  }
+  // far ground takes the light of the sky the camera sees (the camera realm's row): a neighbour realm on the horizon
+  // is not sunlit under this realm's night sky (no pale sunlit pillars on the Aurora Ice horizon)
+  let fcam = sstep(1500.0, 4000.0, dist);
+  if (fcam > 0.0 && !camP) {
+    S0v = mix(S0v, FR.row[S0], fcam); S1v = mix(S1v, FR.row[S1], fcam); S2v = mix(S2v, FR.row[S2], fcam);
+    S3v = mix(S3v, FR.row[S3], fcam); S5v = mix(S5v, FR.row[S5], fcam); S6v = mix(S6v, FR.row[S6], fcam);
+    S7v = mix(S7v, FR.row[S7], fcam);
+  }
 
   // ---- light ----
   // key light: the sun or the moon (common.wgsl keyLight; they set and rise across a Drift)

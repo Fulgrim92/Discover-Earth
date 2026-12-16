@@ -30,7 +30,9 @@
 //                    8x8-tile maximum (what a GPU wave runs) read back each frame -> H.tcost and the bench report's
 //                    tshadeWork; allocates, so bench and shots only. fph=<rows>: terrain detail footprints as on a
 //                    <rows>-row target (fph=1080 on a small software-rendered frame does 1080p per-pixel work)
-//   bench=1          renders at a fixed 1920x1080 canvas (w=, h= override) with dynamic resolution on (dynres=0: off)
+//   trg=<ids>        experiment: the deferred terrain shade pipeline compiled for those realms only (terrain.wgsl
+//                    TRG; other realms' materials drop out, so the picture is right only where those realms are)
+//   bench=1         renders at a fixed 1920x1080 canvas (w=, h= override) with dynamic resolution on (dynres=0: off)
 //   VR (src/xr.js): an Enter VR control (also V, gamepad d-pad left) wherever navigator.xr exists.
 //   xrmock=1|2       fake WebXR + XRGPUBinding (src/xrmock.js): 1 texture-array layer, 2 side-by-side; with shot=1
 //                    renders xrframes=<n> (3) XR frames and shows both eyes side by side; xrview=los|fpv,

@@ -197,6 +197,7 @@ export function pipeline(o) {
     primitive: { topology: o.topology || 'triangle-list', cullMode: o.cull || 'none' },
   };
   if (o.depth) d.depthStencil = o.depth;
+  if (o.constants) d.fragment.constants = o.constants; // pipeline-overridable constants of the fragment stage
   if (o.samples) d.multisample = { count: o.samples, alphaToCoverageEnabled: !!o.a2c };
   if (PIPES.async && G.device.createRenderPipelineAsync) {
     patchSetPipeline();
