@@ -21,10 +21,12 @@ const BASE_N = 128, BASE_MIPS = 4, DET_N = 64;
 export const clouds = { view: null, reflView: null, distView: null, w: 1, h: 1 };
 
 const U = GPUTextureUsage;
-let pMarch, blMarch, bgMarch = null, pWeather, cuBuf, wxV, wyV, baseV, detV, marchDesc, wxDesc;
+let pMarch, blMarch, bgMarch = null, pWeather, cuBuf, wxV, wyV, wzV, baseV, detV, marchDesc, wxDesc;
 let WN = 512, WTEX = 128;
 // empty-space maps (cloudskip.wgsl): fine 1/8 of the window (1 km texels at normal quality), coarse 1/4 of that
-let pSkipF, pSkipC, bgSkipF, bgSkipC, skFV, skCV, SKF = 64;
+// (the coarse map is the fine map's mip 2: the march's 16 sampled textures per stage are all taken, and its binding
+// went to the squall field, wzV)
+let pSkipF, pSkipC, bgSkipF, bgSkipC, skFV, SKF = 64;
 // column occupancy (clouds.wgsl csColumn), one texel per window texel
 let pCol, colV, pOcc, bgOcc, occV;
 // weather window update (toroidal textures, common.wgsl WxR): the window origin in texels last frame, the row phase,
@@ -79,7 +81,8 @@ export function init(ctx) {
     { binding: 0, visibility: CS(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
     { binding: 1, visibility: CS(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } },
     { binding: 2, visibility: CS(), buffer: { type: 'uniform' } },
-    { binding: 3, visibility: CS(), buffer: { type: 'uniform' } }], 'cnWx');
+    { binding: 3, visibility: CS(), buffer: { type: 'uniform' } },
+    { binding: 4, visibility: CS(), storageTexture: { access: 'write-only', format: 'rgba16float', viewDimension: '2d' } }], 'cnWx');
   const cp = (l, entry, mod = nmod) => {
     d.pushErrorScope('validation');
     const lays = mod === nmod ? [ctx.bgl0, l] : [ctx.bgl0, clip.bgl, l];
@@ -109,17 +112,20 @@ export function init(ctx) {
   // ---- weather window ----
   const wx = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudWx' });
   const wy = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudWy' });
-  wxV = wx.createView(); wyV = wy.createView();
+  // the squall field (common.wgsl wxCell, x) per window texel: the march, its light steps, the storm lighting and the
+  // rain read it with one bilinear fetch instead of evaluating three value noises each time (clouds.wgsl wxCellT)
+  const wz = tex(WN, WN, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudWz' });
+  wxV = wx.createView(); wyV = wy.createView(); wzV = wz.createView();
   wrBuf = buffer(3 * 256, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST, 'cloudWxRect');
   for (let r = 0; r < 3; r++) {
     bgWeatherR[r] = bgOf(lWx, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: { buffer: cuBuf } },
-      { binding: 3, resource: { buffer: wrBuf, offset: r * 256, size: 32 } }]);
+      { binding: 3, resource: { buffer: wrBuf, offset: r * 256, size: 32 } }, { binding: 4, resource: wzV }]);
   }
   wxDesc = { label: 'cloud weather', timestampWrites: tsBoth(TS_WEATHER) };
   SKF = WN / 8;
-  const skF = tex(SKF, SKF, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudSkipF' });
-  const skC = tex(SKF / 4, SKF / 4, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudSkipC' });
-  skFV = skF.createView(); skCV = skC.createView();
+  const skF = tex(SKF, SKF, 'rgba16float', U.STORAGE_BINDING | U.TEXTURE_BINDING, { label: 'cloudSkipF', mips: 3 });
+  skFV = skF.createView();
+  const skF0 = skF.createView({ baseMipLevel: 0, mipLevelCount: 1 }), skC2 = skF.createView({ baseMipLevel: 2, mipLevelCount: 1 });
   const tx = { sampleType: 'float', viewDimension: '2d' };
   const sto = { access: 'write-only', format: 'rgba16float', viewDimension: '2d' };
   const cuB = { binding: 7, visibility: CS(), buffer: { type: 'uniform' } };
@@ -134,8 +140,8 @@ export function init(ctx) {
   const sp = (l, entry) => d.createComputePipeline({ label: entry, layout: d.createPipelineLayout({ bindGroupLayouts: [ctx.bgl0, l] }), compute: { module: smod, entryPoint: entry } });
   pSkipF = sp(lSkF, 'csSkipF'); pSkipC = sp(lSkC, 'csSkipC'); pOcc = sp(lOcc, 'csOcc');
   bgOcc = bgOf(lOcc, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 5, resource: colV }, { binding: 6, resource: occV }, { binding: 7, resource: { buffer: cuBuf } }]);
-  bgSkipF = bgOf(lSkF, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: skFV }, { binding: 5, resource: colV }, { binding: 7, resource: { buffer: cuBuf } }]);
-  bgSkipC = bgOf(lSkC, [{ binding: 3, resource: skFV }, { binding: 4, resource: skCV }]);
+  bgSkipF = bgOf(lSkF, [{ binding: 0, resource: wxV }, { binding: 1, resource: wyV }, { binding: 2, resource: skF0 }, { binding: 5, resource: colV }, { binding: 7, resource: { buffer: cuBuf } }]);
+  bgSkipC = bgOf(lSkC, [{ binding: 3, resource: skF0 }, { binding: 4, resource: skC2 }]);
 
   // ---- march ----
   blMarch = bgl('uFFffnssBfff', 'clouds');
@@ -168,7 +174,7 @@ export function bind(ctx, tg) {
   clouds.w = w; clouds.h = h;
   CU[12] = w; CU[13] = h; CU[14] = 1 / w; CU[15] = 1 / h;
   if (!repS) repS = G.device.createSampler({ magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', addressModeU: 'repeat', addressModeV: 'repeat', addressModeW: 'repeat' });
-  bgMarch = bindGroup(blMarch, [cuBuf, baseV, detV, wxV, wyV, tg.distV, repS, ctx.linear, stBuf, skFV, skCV, occV]);
+  bgMarch = bindGroup(blMarch, [cuBuf, baseV, detV, wxV, wyV, tg.distV, repS, ctx.linear, stBuf, skFV, wzV, occV]);
   const at = (v) => ({ view: v, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } });
   marchDesc = { colorAttachments: [at(clouds.view), at(clouds.reflView), at(clouds.distView)], timestampWrites: tsBoth(TS_CLOUDS) };
   return clouds.view;

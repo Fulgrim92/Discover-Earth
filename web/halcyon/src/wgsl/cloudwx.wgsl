@@ -5,6 +5,7 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
 @group(2) @binding(1) var outWy: texture_storage_2d<rgba16float, write>;
 @group(2) @binding(2) var<uniform> CW: CloudU;
 @group(2) @binding(3) var<uniform> WR: WxR; // the cells to evaluate this dispatch (common.wgsl WxR, fx/clouds.js)
+@group(2) @binding(4) var outWz: texture_storage_2d<rgba16float, write>; // the squall field (clouds.wgsl wxCellT)
 
 @compute @workgroup_size(8, 8) fn csWeather(@builtin(global_invocation_id) g: vec3u) {
   if (f32(g.x) >= WR.a.z || f32(g.y) >= WR.a.w) { return; }
@@ -52,6 +53,7 @@ fn sat(x: f32) -> f32 { return clamp(x, 0.0, 1.0); }
   // hills; the tower itself, clouds.wgsl densMain, closes the sky over the cell's heart)
   cov = max(cov, sstep(0.05, 0.35, wst * 1.25 - 0.75 * (1.0 - fe)) * mix(0.4, 0.62, fe));
   textureStore(outWx, id.xy, vec4f(cov, base, max(top, base + 60.0), c0.w * (1.0 + 1.6 * wst)));
+  textureStore(outWz, id.xy, vec4f(wn, 0.0, 0.0, 0.0));
   // the sea's own top and density are normalised by its weight, so the layer does not sag at realm borders
   let sw = max(c1.w, 1e-3);
   // ... but it thins out across the Drift band (weight squared): a neighbour's sea no longer lies as a grey fog band

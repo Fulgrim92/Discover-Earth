@@ -166,6 +166,14 @@ plus the strips the window moved onto; the realm map is rebaked in 8 slices into
 Where a toroidal texture is sampled, the window origin's place in the torus is a uv shift computed once per frame on
 the CPU (CloudU.dbg.zw, Frame.csmo), never per sample: integer modulos in every weather fetch of the cloud march
 (about 14 per lit sample) and every cloud-shadow and veil lookup cost more than the textures saved.
+The squall field (common.wgsl wxCell, three value noises) is baked into the weather window too (a third texture,
+x; the coarse empty-space map moved to the fine map's mip 2 to free its binding): the cloud march, its light steps,
+the storm lighting and every rain sample read it with one bilinear fetch (clouds.wgsl wxCellT; 49 evaluations a ray
+in a storm view at 20 m, 2026-12-16). Light steps reuse the lit sample's layer type and erosion (wy) and skip the
+carved-flank fetch; that fetch is made only where the uncarved cloud is not empty (exact: density rises with
+coverage). Seen from near still water, the clouds in the mirror are the front target at the mirrored pixel (the
+eye's mirror image is 2 h lower, under 2 px of parallax for the camera realm's cloud base): the cloud pass skips the
+mirror march there (refl alpha -1) and composite.wgsl reads the front target instead.
 
 ### The shared terrain function
 

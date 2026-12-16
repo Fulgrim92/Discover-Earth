@@ -26,6 +26,9 @@ fn cloudUp(pix: vec2f, dist: f32, wantR: bool) -> CUp {
   o.front = vec4f(0.0); o.refl = vec4f(0.0);
   var ws = 0.0; var wr = 0.0; var best = 1e9; var wbs = 0.0;
   var nf = vec4f(0.0); var nr = vec4f(0.0);
+  // texels whose mirror march was skipped (a = -1, clouds.wgsl mirrorReuse): the front target at this pixel's mirrored
+  // direction (flat mirror, as marched), bilinear, read once
+  var nm = 0; var mf = vec4f(0.0); var um = vec2f(0.0);
   for (var k = 0; k < 9; k++) {
     let off = vec2i(k % 3 - 1, k / 3 - 1);
     let q = clamp(ic + off, vec2i(0), hs - 1);
@@ -41,7 +44,17 @@ fn cloudUp(pix: vec2f, dist: f32, wantR: bool) -> CUp {
     let wrf = wb * (1.0 - sstep(0.7, 3.0, rel)); wbs += wb;
     let cf = textureLoad(cloudT, q, 0);
     var cr = vec4f(0.0);
-    if (wantR) { cr = textureLoad(cloudR, q, 0); }
+    if (wantR) {
+      cr = textureLoad(cloudR, q, 0);
+      if (cr.a < 0.0) {
+        if (nm == 0) {
+          let dv = viewRay(pix);
+          um = clamp(viewPix(vec3f(dv.x, -dv.y, dv.z)).xy / (S * vec2f(hs)), vec2f(0.0), vec2f(1.0));
+          mf = textureSampleLevel(cloudT, linS, um, 0.0);
+        }
+        nm++; cr = mf;
+      }
+    }
     o.front += cf * w; o.refl += cr * wrf; ws += w; wr += wrf;
     if (rel < best) { best = rel; nf = cf; nr = cr; }
   }
@@ -51,13 +64,15 @@ fn cloudUp(pix: vec2f, dist: f32, wantR: bool) -> CUp {
   // ring prints no pattern): a brine film or a ruffled lake never mirrors as sharply as glass, and a cloud's eroded
   // base, seen this far through the mirror, is finer than the cloud pass resolves (one 3x3 per pixel left it
   // mottled); only where some mirrored cloud is near and no tap of the 3x3 crossed a silhouette
-  if (o.refl.a > 0.004 && wr > 0.97 * wbs) {
-    let uc = pix / (S * vec2f(hs));
+  // (all nine taps from the front target: the ring round the mirrored pixel there; some: none, a seam texel)
+  if (o.refl.a > 0.004 && wr > 0.97 * wbs && (nm == 0 || nm == 9)) {
+    let uc = select(pix / (S * vec2f(hs)), um, nm == 9);
     let a0 = hf(i32(pix.x), i32(pix.y), 821u) * 1.0472;
     var r2 = vec4f(0.0);
     for (var k = 0; k < 6; k++) {
       let an = a0 + f32(k) * 1.0472;
-      r2 += textureSampleLevel(cloudR, linS, uc + vec2f(cos(an), sin(an)) * (1.8 / vec2f(hs)), 0.0);
+      let ut = uc + vec2f(cos(an), sin(an)) * (1.8 / vec2f(hs));
+      if (nm == 9) { r2 += textureSampleLevel(cloudT, linS, ut, 0.0); } else { r2 += textureSampleLevel(cloudR, linS, ut, 0.0); }
     }
     // (a mirror realm's march now runs on most of the front budget, clouds.wgsl fsC: its mirrored clouds are clean
     // enough to keep sharper, as the glassy brine film shows them)

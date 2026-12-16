@@ -72,6 +72,14 @@ fn viewRay(pp: vec2f) -> vec3f {
   let y = (1.0 - uv.y * 2.0) * VW.fwd.w + VW.skew.y;
   return normalize(VW.fwd.xyz + VW.right.xyz * x + VW.up.xyz * y);
 }
+// its inverse: the target pixel position a world-space direction projects to (xy), z > 0 when it is in front
+fn viewPix(r: vec3f) -> vec3f {
+  let z = dot(r, VW.fwd.xyz);
+  let iz = 1.0 / max(z, 1e-6);
+  let x = (dot(r, VW.right.xyz) * iz - VW.skew.x) / VW.right.w;
+  let y = (dot(r, VW.up.xyz) * iz - VW.skew.y) / VW.fwd.w;
+  return vec3f(vec2f(x + 1.0, 1.0 - y) * 0.5 * VW.size.xy, z);
+}
 
 @group(0) @binding(0) var<uniform> FR: Frame;
 @group(0) @binding(1) var<uniform> VW: View;
