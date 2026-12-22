@@ -181,12 +181,14 @@ fn firShade(q: vec2f, L: vec3f, grad: vec2f, keep: f32, y: f32) -> f32 {
     for (var j = -1; j <= 1; j++) {
       let c = vec2i(floor((q + (Lh * f32(i) + sd * f32(j)) * FIR_CELL) / FIR_CELL));
       let h = hu(c.x, c.y, FIR_SEED);
-      if (firRand(h, 4u) >= keep) { continue; }
+      // (keep is this pixel's, not the tree's: a tree near the threshold fades its shadow instead of cutting it off)
+      let on = clamp((keep - firRand(h, 4u)) * 10.0 + 0.5, 0.0, 1.0);
+      if (on <= 0.0) { continue; }
       let d = (vec2f(c) + vec2f(firRand(h, 1u), firRand(h, 2u))) * FIR_CELL - q;
       let H = firTall(h, hx);
       let v = (dot(d, Lh) * tn - dot(grad, d)) / H;                  // where the sun ray passes the tree, 0 foot .. 1 top
       let w = H * 0.24 * (1.0 - v);
-      s *= 1.0 - 0.72 * sstep(w + 0.5, w - 0.7, abs(dot(d, sd))) * sstep(-0.04, 0.06, v) * sstep(1.0, 0.92, v);
+      s *= 1.0 - 0.72 * on * sstep(w + 0.9, w - 1.1, abs(dot(d, sd))) * sstep(-0.04, 0.06, v) * sstep(1.0, 0.92, v);
     }
   }
   return s;

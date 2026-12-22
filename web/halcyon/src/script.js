@@ -95,6 +95,15 @@ export const SCRIPTS = {
     { d: 5, s: [0, 0, 0, 0.8], auto: 0, cam: FPV, seg: 'lumen fpv' },
   ],
 };
+// Alpine Crown, which the benchmark route never visits (?bench=1&script=benchalp): its rings, then a climb over the
+// fir forest and a slow turn that brings the whole valley into view
+SCRIPTS.benchalp = [
+  { d: 1, s: [0, 0, 0, 0], fm: GPS, cam: CHASE, sport: 1, jump: 8, seg: 'alpine rings' },
+  { d: 14, s: [0, 0, 0, 0], auto: 1 },
+  { d: 6, s: [0, 0.6, 0, 0.4], auto: 0, seg: 'alpine climb' },
+  { d: 14, s: [0.35, 0, 0, 0.5], seg: 'alpine forest turn' },
+];
+
 // the Drift (living world): from Home south into Aurora Ice at transit speed, chase camera, to check that nothing
 // pops across the border (flora, herds, birds, particles) while moving
 SCRIPTS.drift = [
