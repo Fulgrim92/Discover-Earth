@@ -25,8 +25,10 @@
   // off=fshadow: no sun-shadow march (cloud shadow kept)
   if ((FM.y & OFF_FSHADOW) != 0u) { I2.sh = select(0.0, lfCloudShadow(pr), FR.sun.y > -0.03); }
   else { I2.sh = lfShadow(pr, I.d, lfRand(I.h, 11u), 10); }
-  atomicMax(&FA[L * 4u], select(LV[L], latheVerts(I.kind), L == 6u || L == 9u));
-  let k = atomicAdd(&FA[L * 4u + 1u], 1u);
+  var T = L;
+  if (L == 10u && (I.kind == K_FARTREE || I.d > FAR_TREE)) { T = 11u; base += 65536u; } // far trees: a card each
+  atomicMax(&FA[T * 4u], select(LV[T], latheVerts(I.kind), T == 6u || T == 9u));
+  let k = atomicAdd(&FA[T * 4u + 1u], 1u);
   let o = (base + k) * 4u;
   FI[o] = vec4f(I.p, I.fade);
   FI[o + 1u] = vec4f(I.g, I2.sh, I.cell);

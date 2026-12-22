@@ -542,3 +542,19 @@ fn wetAtW(xz: vec2f, rw: RWt) -> f32 {
   let w2 = rainAtW(xz + CLOUD_WIND * 600.0, rw) * 0.45;
   return max(w0, max(w1, w2));
 }
+
+// Alpine Crown's fir forest, 0..1: on the valley sides below a ragged tree line, meadow on the flat floor and in
+// clearings. Terrain (forest floor, far canopy) and flora (the trees) must agree, so both ask here.
+fn alpForest(nL: f32, nM: f32, slope: f32, h: f32) -> f32 {
+  let hz = h + 40.0 * nL + 15.0 * nM;
+  return sstep(8.0, 30.0, hz) * sstep(560.0, 470.0, hz + 40.0 * nM) * sstep(0.5, 0.4, slope) * sstep(-0.1, 0.22, 0.9 * nL + 0.45 * nM + 1.6 * min(slope, 0.3) - 0.12);
+}
+
+// one fir per cell of this grid (flora.wgsl layer 10); h is the cell's hash, hx its height factor toward the tree line
+const FIR_CELL = 6.0; const FIR_SEED = 7311u; // 7001 + 31 * layer, as place() hashes
+fn firRand(h: u32, k: u32) -> f32 { return f32(hu(i32(h), i32(k), 0x51u) >> 8u) * (1.0 / 16777216.0); }
+fn firTall(h: u32, hx: f32) -> f32 { let r = firRand(h, 22u); return (6.0 + 15.0 * r * (0.4 + 0.6 * r)) * mix(0.45, 1.0, hx); }
+fn firHx(y: f32) -> f32 { return sstep(560.0, 380.0, y); }
+fn firKeep(f: f32, slope: f32, y: f32) -> f32 {
+  return 0.85 * f * sstep(0.5, 0.36, slope) + 0.008 * sstep(0.3, 0.15, slope) * sstep(6.0, 14.0, y) * sstep(560.0, 480.0, y);
+}

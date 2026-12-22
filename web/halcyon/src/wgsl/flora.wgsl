@@ -5,8 +5,10 @@
 
 // layers: LA = cell (m), grid N, strips per instance, class (0 tuft, 1 flower, 2 alien strip, 3 lathe, 4 crystals)
 //         LB = fade-in start/end (0 = none), fade-out start/end (3D distance, m). Mirrored in flora.js.
-const NL = 10u;
-const LA = array<vec4f, 10>(
+// Layer 10 is the forest: firs (Alpine Crown) at every distance and far broadleaf trees (Stone Forest). The prepass
+// writes its trees beyond FAR_TREE into layer 11, which has no grid of its own: one picture card per tree.
+const NL = 11u; const FAR_TREE = 150.0;
+const LA = array<vec4f, 11>(
   vec4f(0.2, 128.0, 6.0, 0.0),
   vec4f(0.55, 112.0, 5.0, 0.0),
   vec4f(1.4, 112.0, 3.0, 0.0),
@@ -17,8 +19,9 @@ const LA = array<vec4f, 10>(
   vec4f(4.0, 48.0, 4.0, 4.0),
   vec4f(3.0, 168.0, 3.0, 5.0),
   vec4f(90.0, 14.0, 1.0, 6.0),
+  vec4f(FIR_CELL, 256.0, 1.0, 7.0),
 );
-const LB = array<vec4f, 10>(
+const LB = array<vec4f, 11>(
   vec4f(0.0, 0.0, 8.0, 12.0),
   vec4f(7.0, 11.0, 22.0, 30.0),
   vec4f(20.0, 28.0, 55.0, 77.0),
@@ -29,14 +32,15 @@ const LB = array<vec4f, 10>(
   vec4f(0.0, 0.0, 70.0, 94.0),
   vec4f(30.0, 50.0, 185.0, 250.0),
   vec4f(0.0, 0.0, 650.0, 900.0),
+  vec4f(0.0, 0.0, 640.0, 760.0),
 );
 // vertices per instance (strips: 9 per blade, flowers 14; lathe: see latheVerts, crystals 288). The prepass raises a
 // layer's vertexCount to the largest kind it accepted.
-const LV = array<u32, 10>(54u, 45u, 27u, 14u, 14u, 27u, 960u, 288u, 27u, 1440u);
-const MUSH_SEG = 20u; const MUSH_RING = 12u; const CROWN_SEG = 20u; const CROWN_RING = 8u;
+const LV = array<u32, 12>(54u, 45u, 27u, 14u, 14u, 27u, 996u, 288u, 27u, 1440u, 246u, 6u);
+const MUSH_SEG = 20u; const MUSH_RING = 12u;
 fn latheVerts(kind: u32) -> u32 {
   if (kind == K_MUSH) { return MUSH_SEG * MUSH_RING * 6u; }
-  if (kind == K_CROWN) { return CROWN_SEG * CROWN_RING * 6u; }
+  if (kind == K_CROWN) { return TREE_VERTS; }
   if (kind == K_PALM) { return PALM_VERTS; }
   return 288u;
 }
@@ -44,7 +48,11 @@ fn latheVerts(kind: u32) -> u32 {
 const K_GRASS = 0u; const K_HEATHER = 1u; const K_TUSSOCK = 2u; const K_REED = 3u; const K_FERN = 4u;
 const K_FLOWER = 5u; const K_STALK = 6u; const K_TENDRIL = 7u; const K_MUSH = 8u; const K_CROWN = 9u;
 const K_CRYSTAL = 10u; const K_SHARD = 11u; const K_SHRUB = 12u; const K_TUFT = 13u; const K_VINE = 14u;
-const K_PALM = 15u;
+const K_PALM = 15u; const K_FIR = 16u; const K_FARTREE = 17u;
+// scanned broadleaf trees (fx/trees.js): 456 corners of simplified wood, then a card for each of 90 leaf clusters
+const TREE_WOOD = 456u; const TREE_CLUST = 90u; const TREE_VERTS = 996u;
+// firs: a whole-tree picture card, then 40 bough cards in whorls round the trunk
+const FIR_BOUGHS = 40u;
 // coconut palm (Coral Atoll, V5.x): a curved trunk of PALM_TS sides x PALM_TR rings, then up to PALM_NF fronds of
 // PALM_FS segments, each in two halves (a V fold): 216 + 720 = 936 vertices, inside the crown layer's 960
 const PALM_TS = 6u; const PALM_TR = 6u; const PALM_NF = 15u; const PALM_FS = 4u;
@@ -79,8 +87,8 @@ fn pick(u: f32, w: vec4f) -> i32 {
 fn kindRadius(k: u32) -> f32 {
   switch k {
     case 6u, 7u: { return 2.0; }
-    case 8u: { return 9.0; }
-    case 9u: { return 9.0; }
+    case 8u, 9u: { return 11.0; }
+    case 16u, 17u: { return 14.0; }
     case 15u: { return 7.0; }
     case 10u: { return 3.0; }
     case 11u: { return 1.5; }
@@ -158,6 +166,7 @@ fn place(L: u32, li: u32) -> Inst {
   else if (cls == 3u) { let k = pick(u, vec4f(v1.z, v1.y, 0.0, 0.0)); if (k == 0) { kind = K_MUSH; } else if (k == 1) { kind = K_CROWN; } }
   else if (cls == 4u) { let k = pick(u, vec4f(v1.z, v1.w, 0.0, 0.0)); if (k == 0) { kind = K_CRYSTAL; } else if (k == 1) { kind = K_SHARD; } }
   else if (cls == 5u) { let k = pick(u, vec4f(v0.x, v0.w, v1.y * lrow(V4).w, 0.0)); if (k == 0) { kind = K_TUFT; I.x = 0.0; } else if (k == 1) { kind = K_TUFT; I.x = -1.0; } else if (k == 2) { kind = K_VINE; } }
+  else if (cls == 7u) { let k = pick(u, vec4f(lrow(V5).z, v1.y, 0.0, 0.0)); if (k == 0) { kind = K_FIR; } else if (k == 1) { kind = K_FARTREE; } }
   else { if (u < lrow(V4).z * 0.35) { kind = K_MUSH; I.x = 1.0; } } // giant mushrooms, landmarks from afar
   if (kind == 99u) { return I; }
 
@@ -167,6 +176,7 @@ fn place(L: u32, li: u32) -> Inst {
   let d = length(I.p - anc);
   var fade = sstep(lb.w, lb.z, d);
   if (kind == K_MUSH && L == 6u) { fade = sstep(122.0, 90.0, d); } // mushrooms share the crown layer, nearer reach
+  if (kind == K_FARTREE) { fade *= sstep(165.0, 215.0, d); } // takes over from the near crowns (layer 6)
   if (lb.y > 0.0 && kind != K_VINE) { fade *= sstep(lb.x, lb.y, d); }
   if (fade <= 0.002) { return I; }
   var rad = kindRadius(kind) * select(1.0, 2.5, cls == 0u && L == 2u);
@@ -282,16 +292,21 @@ fn place(L: u32, li: u32) -> Inst {
       * (0.5 + 0.5 * sstep(-0.3, 0.3, vn(p2 * (1.0 / 45.0), 843u)));
     I.x = (0.06 + 0.14 * lfRand(h, 13u)) * (1.0 + 1.0 * beach);
     alb = mix(vec3f(0.07, 0.12, 0.03), vec3f(0.12, 0.15, 0.045), lfRand(h, 7u));
-  } else if (kind == K_CROWN) {
+  } else if (kind == K_CROWN || kind == K_FARTREE) {
     I.mA = clipMA(lv, p2);
     keep = sstep(0.32, 0.18, slope) * mix(0.35, 0.95, onPillarTop(I.mA.y, y)) * sstep(0.5, 2.0, y);
-    // varied greens by patch and tree: deep, yellow-green, blue-green (relative to the realm's ground green)
+    if (lrow(V5).x > 0.5) { keep *= sstep(22.0, 27.0, y); } // atoll: palms below, broadleaf forest above
+    // the scan has the leaf colour; trees differ by patch and by tree: fresher, yellower, bluer
     let hv = vn(p2 * (1.0 / 30.0), 842u) + 0.6 * (lfRand(h, 7u) - 0.5);
-    var tint = vec3f(0.36, 0.44, 0.3);
-    tint = mix(tint, vec3f(0.66, 0.66, 0.38), sstep(0.15, 0.45, hv));
-    tint = mix(tint, vec3f(0.3, 0.42, 0.38), sstep(-0.2, -0.5, hv));
-    alb = lrow(M0).rgb * tint * (0.85 + 0.3 * lfRand(h, 9u));
+    alb = mix(vec3f(0.8, 0.9, 0.85), vec3f(1.1, 1.08, 0.8), sstep(0.1, 0.5, hv));
+    alb = mix(alb, vec3f(0.6, 0.78, 0.8), sstep(-0.15, -0.5, hv)) * (0.8 + 0.35 * lfRand(h, 9u));
     if (lfRand(h, 12u) < 0.12) { I.x = 1.0; } // emergent tree above the canopy
+  } else if (kind == K_FIR) {
+    // the forest of terrain.wgsl's Alpine Crown (same density), thinned into groups toward its edges and the tree line
+    let f = alpForest(fbm(p2 * (1.0 / 380.0), 3, 200u), fbm(p2 * (1.0 / 41.0), 2, 210u), slope, y);
+    keep = firKeep(f, slope, y);
+    alb = mix(vec3f(0.3, 0.42, 0.34), vec3f(0.5, 0.58, 0.36), lfRand(h, 7u)) * (0.8 + 0.4 * lfRand(h, 9u));
+    I.x = firHx(y); // smaller toward the tree line
   } else if (kind == K_CRYSTAL) {
     I.mB = clipMB(lv, p2);
     keep = (0.06 + 0.9 * sstep(0.0, 0.6, I.mB.y)) * sstep(0.2, 0.6, y);
@@ -301,7 +316,7 @@ fn place(L: u32, li: u32) -> Inst {
   }
   if (u2 >= keep) { return I; }
   I.kind = kind; I.alb = alb; I.d = d; I.fade = fade;
-  I.sh = select(0.4, rad * 0.4, cls == 3u || cls == 4u) + 0.15; // shadow probe height; the prepass marches it
+  I.sh = select(0.4, rad * 0.4, cls == 3u || cls == 4u || cls == 7u) + 0.15; // shadow probe height; the prepass marches it
   I.ok = true;
   return I;
 }

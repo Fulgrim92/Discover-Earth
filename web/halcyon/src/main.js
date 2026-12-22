@@ -57,6 +57,7 @@ import { quatFromYawPitchRoll, quatRotate, mat4ViewRot, mat4PerspRevZ, mat4Mul, 
 import * as clipmap from './fx/clipmap.js';
 import * as terrain from './fx/terrain.js';
 import * as scans from './fx/scans.js';
+import * as trees from './fx/trees.js';
 import * as clouds from './fx/clouds.js';
 import * as composite from './fx/composite.js';
 import * as post from './fx/post.js';
@@ -364,6 +365,7 @@ async function init() {
   perf.dyn.timer = G.timestamp;
   terrain.weather[0] = num('rain', 0); terrain.weather[1] = num('wet', 0); // weather stub (fx/terrain.js)
   WXO[0] = num('rain', -1); WXO[1] = num('wet', -1); // rain=/wet= override the weather field (prepareFrame)
+  await trees.init(); // scanned trees, before flora.init
   await scans.init(); // photo-scanned rock and turf (scan=0: noise detail as before)
   clipmap.init(ctx); terrain.init(ctx); clouds.init(ctx); composite.init(ctx); rings.init(ctx); drone.init(ctx); post.init(ctx);
   flora.init(ctx); fauna.init(ctx); particles.init(ctx);

@@ -15,14 +15,15 @@
 // Instance caps (grid N^2; quality=low doubles the cell and halves N, a quarter of the count):
 //   0 tuft near    128^2 = 16384 x 54 verts      1 tuft mid  112^2 = 12544 x 45     2 tuft far   112^2 = 12544 x 27
 //   3 flower near   96^2 =  9216 x 14            4 flower far 96^2 =  9216 x 14     5 alien      96^2 =  9216 x 27
-//   6 crowns/mush   64^2 =  4096 x 672/1440      7 crystals   48^2 =  2304 x 288    8 impostor  168^2 = 28224 x 27
-//   9 giant mush    14^2 =   196 x 1440
-// Prepass: 103872 threads per view, most rejected after one hash. Accepted per view in the shots: 0.3-3k per layer.
+//   6 crowns/mush   64^2 =  4096 x 996/1440      7 crystals   48^2 =  2304 x 288    8 impostor  168^2 = 28224 x 27
+//   9 giant mush    14^2 =   196 x 1440      10 forest 256^2 = 65536 x 246 (near), 11 its far trees x 6
+// Prepass: 169408 threads per view, most rejected after one hash. Accepted per view in the shots: 0.3-3k per layer.
 // Ablation (integration's off= bits, ctx.off): OFF_FLORA here; OFF_FSHADOW (common.wgsl) in floracs.wgsl.
 import { G, shader, pipeline, computePipeline, bgl, bindGroup, buffer, FO, VO, tsBoth, TS_FPREP } from '../gpu.js';
 import { F, TABLE, ROWF, NREALM, W_IN, W_ID, W_W, realmWeightsA } from '../realms.js';
 import { heightBatch } from '../world.js';
 import { clip } from './clipmap.js';
+import { trees } from './trees.js';
 import * as herd from './herd.js';
 import * as lifefx from './lifefx.js';
 import CLIP from '../wgsl/clip.wgsl';
@@ -38,15 +39,17 @@ const LAYERS = [
   [0.2, 128, 54, 0, 12], [0.55, 112, 45, 0, 30], [1.4, 112, 27, 0, 77],
   [0.4, 96, 14, 1, 17], [1.0, 96, 14, 1, 46],
   [1.1, 96, 27, 2, 52],
-  [7.0, 64, 960, 3, 220],
+  [7.0, 64, 996, 3, 220],
   [4.0, 48, 288, 4, 94],
   [3.0, 168, 27, 5, 250],
   [90, 14, 1440, 6, 900],
+  [6.0, 256, 246, 7, 760],
+  [0, 256, 6, 7, 760], // the forest's far trees: written by layer 10's threads (floracs.wgsl), no grid of its own
 ];
 const NLAYER = LAYERS.length;
 const REC = 64; // bytes per instance record
 const verts = new Uint32Array(NLAYER), cls = new Uint8Array(NLAYER), reach = new Float32Array(NLAYER);
-const wCls = new Float32Array(7);
+const wCls = new Float32Array(8);
 const mask = new Uint32Array(4); // x: layers enabled this frame, y: ablation bits (both read by the prepass)
 // ablation bits (integration's off= URL parameter, read from ctx.off; mirror of common.wgsl): flora skips prepare
 // and draw here; fshadow is handled in floracs.wgsl (OFF_FSHADOW)
@@ -70,7 +73,8 @@ export function init(ctx) {
     const n = LAYERS[i][1];
     verts[i] = LAYERS[i][2]; cls[i] = LAYERS[i][3]; reach[i] = LAYERS[i][4];
     base[i] = recs; cap[i] = n * n;
-    threads += n * n; recs += (n * n + 3) & ~3; // record sub-ranges 256-byte aligned for the per-layer bindings
+    if (LAYERS[i][0]) threads += n * n;
+    recs += (n * n + 3) & ~3; // record sub-ranges 256-byte aligned for the per-layer bindings
   }
   groups = Math.ceil(threads / 64);
   if (STAT) statBuf = buffer(NLAYER * 16, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST, 'flora stats');
@@ -84,8 +88,8 @@ export function init(ctx) {
     { binding: 2, visibility: C, buffer: { type: 'uniform' } },
   ] });
   bgC = bindGroup(bglC, [recBuf, args, maskBuf], 'flora place');
-  const bglR = bgl('r', 'flora records');
-  for (let i = 0; i < NLAYER; i++) bgR.push(bindGroup(bglR, [{ buffer: recBuf, offset: base[i] * REC, size: cap[i] * REC }], 'flora layer ' + i));
+  const bglR = bgl('raasr', 'flora records');
+  for (let i = 0; i < NLAYER; i++) bgR.push(bindGroup(bglR, [{ buffer: recBuf, offset: base[i] * REC, size: cap[i] * REC }, trees.col, trees.nor, trees.sampler, trees.buf], 'flora layer ' + i));
   const head = CLIP + SKY + LIFE + FLORA;
   pPlace = computePipeline(shader(head + FLORACS, 'flora place'), [ctx.bgl0, clip.bgl, bglC], 'flora place');
   const mod = shader(head + FLORAR, 'flora');
@@ -147,6 +151,7 @@ function layers(ctx, view) {
   wCls[4] = LMAX[V1 * 4 + 2] + LMAX[V1 * 4 + 3];
   wCls[5] = LMAX[V0 * 4 + 0] + LMAX[V0 * 4 + 3] + LMAX[V1 * 4 + 1] * LMAX[V4 * 4 + 3];
   wCls[6] = LMAX[V4 * 4 + 2];
+  wCls[7] = LMAX[F.V5 * 4 + 2] + LMAX[V1 * 4 + 1];
   const d = view.data;
   AQ[0] = d[VO.cam]; AQ[1] = d[VO.cam + 2]; heightBatch(AQ, 1, AH);
   AGL[0] = d[VO.cam + 1] - Math.max(0, AH[0]);
@@ -199,7 +204,7 @@ export function draw(ctx, pass, view) {
   pass.setBindGroup(0, view.bg0); pass.setBindGroup(1, clip.bg);
   for (let i = 0; i < NLAYER; i++) {
     if (!(m & (1 << i))) continue;
-    pass.setPipeline(cls[i] === 3 || cls[i] === 4 || cls[i] === 6 ? pLathe : cls[i] === 0 && mask[2] ? pBlade : pStrip);
+    pass.setPipeline(cls[i] === 3 || cls[i] === 4 || cls[i] >= 6 ? pLathe : cls[i] === 0 && mask[2] ? pBlade : pStrip);
     pass.setBindGroup(2, bgR[i]);
     pass.drawIndirect(args, i * 16);
   }

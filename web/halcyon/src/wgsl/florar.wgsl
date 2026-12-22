@@ -2,6 +2,12 @@
 // floracs.wgsl (one record per accepted instance, per-layer sub-range bound at group 2), so placement, masks and the
 // sun-shadow march run once per instance, not once per vertex.
 @group(2) @binding(0) var<storage, read> FI: array<vec4f>;
+// scanned trees (fx/trees.js): pictures (colour; normal xy + coverage) and, per tree, wood and leaf clusters
+@group(2) @binding(1) var treeCol: texture_2d_array<f32>;
+@group(2) @binding(2) var treeNor: texture_2d_array<f32>;
+@group(2) @binding(3) var treeSmp: sampler;
+@group(2) @binding(4) var<storage, read> TR: array<vec4f>;
+const TR_STRIDE = 1003u;
 
 fn rec(ii: u32) -> Inst {
   var I: Inst;
@@ -273,20 +279,6 @@ fn mushProf(k: u32) -> vec2f {
     default: { return vec2f(0.0, 1.0); }
   }
 }
-fn crownProf(k: u32) -> vec2f {
-  switch k {
-    case 0u: { return vec2f(0.1, -0.05); }
-    case 1u: { return vec2f(0.07, 0.3); }
-    case 2u: { return vec2f(0.6, 0.3); }
-    case 3u: { return vec2f(0.94, 0.42); }
-    case 4u: { return vec2f(1.0, 0.57); }
-    case 5u: { return vec2f(0.92, 0.72); }
-    case 6u: { return vec2f(0.7, 0.86); }
-    case 7u: { return vec2f(0.38, 0.96); }
-    default: { return vec2f(0.0, 1.0); }
-  }
-}
-
 // smooth mushroom profile: Catmull-Rom through mushProf's points, t in 0..8
 fn mushCR(t: f32) -> vec2f {
   let tc = clamp(t, 0.0, 8.0);
@@ -296,53 +288,17 @@ fn mushCR(t: f32) -> vec2f {
   return 0.5 * (2.0 * p1 + (p2 - p0) * f + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * f3);
 }
 
-// subtropical crown: a cluster of 6 rounded sub-crowns (cauliflower lobes) at random bearings and heights, so the
-// canopy reads as many trees' worth of billowing foliage instead of one lumpy dome; 0..1 how far out on a lobe
-fn crownLobe(k: u32, a: f32, h: u32) -> f32 { return crownLobeY(crownProf(k).y, a, h); }
-fn crownLobeY(y: f32, a: f32, h: u32) -> f32 {
-  var lob = 0.0;
-  for (var i = 0u; i < 6u; i++) {
-    let th = lfRand(h, 60u + i) * 6.2832;
-    let e = 0.42 + 0.5 * lfRand(h, 70u + i);
-    var da = a - th; da = da - 6.2832 * round(da / 6.2832);
-    let dy = y - e;
-    lob = max(lob, exp(-(da * da * 2.6 + dy * dy * 26.0)));
-  }
-  return lob;
+// a picture card at c facing the camera: rolled by ro, half size hs; its up leans from the world's up to the camera's
+// by tilt (0 for whole trees standing, so that they do not lie down as the drone climbs). Returns the corner's offset.
+fn card(c: vec3f, uv: vec2f, hs: vec2f, ro: f32, tilt: f32) -> vec3f {
+  let v = normalize(VW.cam.xyz - c);
+  let rt = normalize(cross(vec3f(0.0, 1.0, 0.0), v) + vec3f(1e-4, 0.0, 0.0));
+  let up = normalize(mix(vec3f(0.0, 1.0, 0.0), cross(v, rt), tilt));
+  let q = uv * hs; let cr = cos(ro); let sr = sin(ro);
+  return rt * (q.x * cr - q.y * sr) + up * (q.x * sr + q.y * cr);
 }
-fn lathePt(kind: u32, k: u32, a: f32, H: f32, R: f32, h: u32) -> vec3f {
-  var pr: vec2f;
-  if (kind == K_MUSH) { pr = mushProf(k); } else { pr = crownProf(k); }
-  var r = pr.x * R; var y = pr.y * H;
-  if (kind == K_CROWN && k >= 2u && k <= 7u) {
-    // lumpy, layered foliage
-    let sd = f32(h & 1023u);
-    let ca = vec2f(cos(a), sin(a));
-    let l = vn(ca * 1.7 + vec2f(sd, f32(k) * 0.9), 840u) * 0.55 + vn(ca * 4.3 + vec2f(sd, f32(k) * 2.1), 841u) * 0.3;
-    let lob = crownLobe(k, a, h);
-    r *= 0.8 + 0.45 * lob + 0.16 * l; // billowing, not creased: the leaf cards carry the fine relief
-    y += (lob * 0.06 + l * 0.03) * H;
-  }
-  if (kind == K_MUSH && k >= 4u) {
-    // scalloped cap rim
-    r *= 1.0 + 0.06 * sin(a * 7.0 + f32(h & 63u));
-  }
-  return vec3f(cos(a) * r, y, sin(a) * r);
-}
-
-// foliage crown (Stone Forest canopy): a closed, rounded shell of CR_NS x 6 quads along the crown profile (trunk
-// stub, underside, billowing sides, top), opaque, with CR_NC leaf-cluster cards on its surface. The cards face the
-// camera and sit half out of the shell, so the outline is leafy wherever it is seen from while the volume behind
-// them stays closed: no see-through holes. 576 + 384 = 960 vertices (flora.wgsl CROWN_SEG x CROWN_RING x 6).
-const CR_NS = 16u; const CR_SHELL = 576u; const CR_NC = 64u;
-fn crT(ring: u32) -> f32 {
-  switch ring { case 0u: { return 0.0; } case 1u: { return 1.0; } case 2u: { return 2.0; } case 3u: { return 3.3; }
-    case 4u: { return 4.6; } case 5u: { return 6.0; } default: { return 8.0; } }
-}
-fn crownAt(tp: f32, a: f32, H: f32, R: f32, h: u32) -> vec3f {
-  let k0 = u32(min(floor(tp), 7.0)); let f = tp - f32(k0);
-  return mix(lathePt(K_CROWN, k0, a, H, R, h), lathePt(K_CROWN, k0 + 1u, a, H, R, h), f);
-}
+// height of a fir (I.x: 1 in the valley, 0 at the tree line)
+fn firH(I: Inst) -> f32 { return firTall(I.h, I.x); }
 
 @vertex fn vsLathe(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> FV {
   let I = rec(ii);
@@ -413,102 +369,104 @@ fn crownAt(tp: f32, a: f32, H: f32, R: f32, h: u32) -> vec3f {
       lobe = mix(0.5, 1.0, s);
     }
   } else if (I.kind == K_CROWN) {
-    var H = 4.0 + 6.0 * r2; var R = H * (0.42 + 0.16 * r3); // broad crowns that close into a canopy
-    if (I.x > 0.5) { H = 13.0 + 6.0 * r2; R = H * (0.26 + 0.08 * r3); } // emergent
-    H *= sizeF; R *= sizeF;
-    let ctr = vec3f(0.0, 0.62 * H, 0.0); // the crown's middle: foliage normals bend out from it (a soft volume)
-    let swy = sin(t * 0.5 + r1 * 9.0) * 0.04 * H;
-    var pk: vec3f;
-    if (vi < CR_SHELL) {
-      let q = vi / 6u; let c = CO[vi % 6u];
-      let seg = q % CR_NS + c.x; let ring = q / CR_NS + c.y;
-      let a = f32(seg) / f32(CR_NS) * 6.2832 + r1 * 6.2832;
-      let tp = crT(ring);
-      pk = crownAt(tp, a, H, R, I.h);
-      let pa = crownAt(max(tp - 0.35, 0.0), a, H, R, I.h); let pb = crownAt(min(tp + 0.35, 8.0), a, H, R, I.h);
-      let pc = crownAt(tp, a + 0.25, H, R, I.h);
-      var nn = normalize(cross(pb - pa, pc - pk));
-      if (ring == 6u) { nn = vec3f(0.0, 1.0, 0.0); }
-      n = select(normalize(mix(nn, normalize(pk - ctr), 0.6)), nn, tp < 1.5);
-      loc = vec2f(f32(seg) / f32(CR_NS), tp);
-      alb = select(alb, vec3f(0.12, 0.1, 0.08), tp < 1.5); // the trunk stub
-      lobe = select(crownLobeY(pk.y / max(H, 1e-3), a, I.h), 1.0, ring == 6u);
-      shp = vec4f(H, R, r1, 0.0);
+    // a scanned tree: its own wood, and a photographed leaf cluster at each place where the scan has one
+    if (vi >= TREE_VERTS) { return dead(); }
+    let rs = lfRand(I.h, 25u);
+    var sp = 0u; var H = 6.0 + 7.0 * r2; var Hm = 4.55;             // slender, umbrella crown
+    if (rs > 0.42) { sp = 1u; H = 6.0 + 5.0 * r2; Hm = 4.75; }      // broad, old
+    if (rs > 0.8) { sp = 2u; H = 3.0 + 2.0 * r2; Hm = 2.3; }        // low, wind-shaped
+    if (I.x > 0.5) { sp = 0u; H = 13.0 + 6.0 * r2; Hm = 4.55; }     // emergent
+    let sc = H / Hm * sizeF; let b0 = sp * TR_STRIDE;
+    let ya = r1 * 6.2832; let cy = cos(ya); let sy = sin(ya); let mir = select(-1.0, 1.0, r3 > 0.5);
+    let ctr = TR[b0 + TR_STRIDE - 1u];
+    var q: vec3f; var nq: vec3f;
+    if (vi < TREE_WOOD) {
+      q = TR[b0 + vi * 2u].xyz; nq = TR[b0 + vi * 2u + 1u].xyz;
+      shp = vec4f(0.0, 0.0, 11.0, 0.0); alb = vec3f(0.85 + 0.3 * r3); tr = 0.0;
+      lobe = mix(1.0, 0.45, sstep(0.3, 0.7, q.y / Hm));              // limbs inside the crown are in its shade
     } else {
-      // a leaf-cluster card: golden-angle bearings over the canopy (not the trunk), facing the camera, its centre a
-      // little inside the shell so half of it stands out of the outline
-      let ci = (vi - CR_SHELL) / 6u; let c = CO[(vi - CR_SHELL) % 6u];
+      let ci = (vi - TREE_WOOD) / 6u; let c = CO[(vi - TREE_WOOD) % 6u];
+      let k = TR[b0 + TREE_WOOD * 2u + ci];
       let hc = hu(i32(I.h), i32(ci), 0xC7u);
-      let tp = 2.3 + 5.4 * (f32(ci) + lfRand(hc, 1u)) / f32(CR_NC);
-      let a = f32(ci) * 2.39996 + r1 * 6.2832;
-      pk = crownAt(tp, a, H, R, I.h);
-      pk = ctr + (pk - ctr) * 0.94;
-      let Vc = normalize(cam - (I.p + pk));
-      let rt = normalize(cross(vec3f(0.0, 1.0, 0.0), Vc) + vec3f(1e-4, 0.0, 0.0)); let up = cross(Vc, rt);
-      let ro = lfRand(hc, 3u) * 6.2832;
-      let uv = vec2f(f32(c.x) * 2.0 - 1.0, f32(c.y) * 2.0 - 1.0);
-      let uvr = vec2f(uv.x * cos(ro) - uv.y * sin(ro), uv.x * sin(ro) + uv.y * cos(ro));
-      let s = R * (0.26 + 0.1 * lfRand(hc, 2u));
-      pk += (rt * uvr.x + up * uvr.y) * s;
-      n = normalize(pk - ctr);
-      loc = uvr;
-      shp = vec4f(H, R, lfRand(hc, 4u), 1.0);
+      let uv = vec2f(f32(c.x), f32(c.y)) * 2.0 - 1.0;
+      q = k.xyz; nq = normalize(q - ctr.xyz + vec3f(0.0, 0.25 * ctr.w, 0.0));
+      let out = clamp(length(q - ctr.xyz) / ctr.w, 0.0, 1.0);
+      lobe = mix(0.35, 1.0, clamp(out * 0.75 + 0.45 * nq.y, 0.0, 1.0)); // clusters deep in the crown and under it are darker
+      loc = vec2f(uv.x * select(-1.0, 1.0, lfRand(hc, 2u) > 0.5), uv.y) * 0.5 + 0.5;
+      shp = vec4f(0.0, 0.0, select(2.0, 0.0, sp == 0u) + floor(lfRand(hc, 3u) * 1.99), 1.0);
+      tr = 0.17;
+      let qw = I.p + vec3f(cy * q.x * mir + sy * q.z, q.y, cy * q.z - sy * q.x * mir) * sc;
+      let flut = sin(t * (1.6 + lfRand(hc, 4u)) + f32(ci) * 2.4) * 0.05;
+      wp = card(qw, uv, vec2f(k.w * sc * 1.65), (lfRand(hc, 1u) - 0.5) * 1.6 + flut, 1.0);
     }
-    let hy = clamp(pk.y / max(H, 1e-3), 0.0, 1.0);
-    wp = I.p + pk + vec3f(0.8, 0.0, 0.6) * swy * hy * hy;
-    tr = 0.35;
+    let yr = q.y / Hm;
+    wp += I.p + vec3f(cy * q.x * mir + sy * q.z, q.y, cy * q.z - sy * q.x * mir) * sc - vec3f(0.0, 0.05 * H, 0.0);
+    wp += vec3f(0.8, 0.0, 0.6) * sin(t * 0.5 + r1 * 9.0) * 0.025 * H * yr * yr;
+    n = vec3f(cy * nq.x * mir + sy * nq.z, nq.y, cy * nq.z - sy * nq.x * mir);
+  } else if (I.kind == K_FIR || I.kind == K_FARTREE) {
+    let c = CO[vi % 6u]; let uv = vec2f(f32(c.x), f32(c.y)) * 2.0 - 1.0;
+    let fir = I.kind == K_FIR;
+    let mir = select(-1.0, 1.0, r3 > 0.5);
+    tr = 0.11;
+    if (vi < 6u) {
+      // the whole tree as one picture, standing, turned to the camera
+      var tile = 4.0 + step(0.42, r1); var asp = select(0.93, 0.7, tile < 4.5); var H = 6.0 + 7.0 * r2;
+      if (fir) { tile = 6.0 + floor(r1 * 2.99); asp = select(select(0.71, 0.52, tile < 7.5), 0.58, tile < 6.5) * 0.85; H = firH(I); }
+      H *= sizeF;
+      let c0 = I.p + vec3f(0.0, 0.47 * H, 0.0);
+      let cof = card(c0, uv, vec2f(asp, 1.0) * H * 0.5, 0.0, 0.3);
+      wp = c0 + cof;
+      n = normalize(normalize(cam - c0) * 0.5 + normalize(cof + vec3f(0.0, 1e-3, 0.0)) * 0.6 + vec3f(0.0, 0.5, 0.0));
+      loc = vec2f(uv.x * mir, uv.y) * 0.5 + 0.5;
+      shp = vec4f(0.0, 0.0, tile, 1.0);
+      lobe = mix(0.4, 1.0, loc.y);
+    } else {
+      // boughs in whorls: longest near the foot, hanging a little, each a photographed branch on its own card
+      let bi = vi / 6u - 1u; if (bi >= FIR_BOUGHS) { return dead(); }
+      let hb = hu(i32(I.h), i32(bi), 0xB3u);
+      let H = firH(I) * sizeF;
+      let f = (f32(bi) + 0.5) / f32(FIR_BOUGHS);
+      let az = f32(bi) * 2.39996 + r2 * 6.2832; let L = H * 0.27 * pow(1.0 - f, 0.75) * (0.75 + 0.4 * lfRand(hb, 1u));
+      let droop = mix(-0.22, 0.35, f) + 0.2 * (lfRand(hb, 2u) - 0.5) + 0.02 * sin(t * 1.1 + az);
+      let ax = normalize(vec3f(cos(az), droop, sin(az)));
+      let ro = (lfRand(hb, 3u) - 0.5) * 1.2;
+      let sd = normalize(cross(vec3f(0.0, 1.0, 0.0), ax)); let nn = cross(ax, sd);
+      let sd2 = sd * cos(ro) + nn * sin(ro);
+      let root = I.p + vec3f(0.0, H * mix(0.1, 0.93, f), 0.0);
+      wp = root + ax * L * (uv.y * 0.5 + 0.5) + sd2 * uv.x * L * 0.42;
+      n = normalize(vec3f(cos(az), 0.0, sin(az)) * 0.5 + vec3f(0.0, 0.8, 0.0));
+      loc = vec2f(uv.x, uv.y) * 0.5 + 0.5;
+      shp = vec4f(0.0, 0.0, 9.0 + step(0.5, lfRand(hb, 4u)), 1.0);
+      lobe = mix(0.35, 1.0, loc.y) * mix(0.7, 1.0, f);
+    }
   } else if (I.kind == K_MUSH) {
-    let isM = I.kind == K_MUSH;
-    let NS = select(CROWN_SEG, MUSH_SEG, isM); let NR = select(CROWN_RING, MUSH_RING, isM);
+    let NS = MUSH_SEG; let NR = MUSH_RING;
     if (vi >= NS * NR * 6u) { return dead(); }
     let q = vi / 6u; let c = CO[vi % 6u];
     let seg = q % NS + c.x; let ring = q / NS + c.y;
     let a = f32(seg) / f32(NS) * 6.2832 + r1 * 6.2832;
-    var H: f32; var R: f32;
-    if (isM) { let hr = mushHR(I); H = hr.x; R = hr.y; }
-    else {
-      H = 4.0 + 6.0 * r2; R = H * (0.42 + 0.16 * r3); // broad crowns that close into a canopy
-      if (I.x > 0.5) { H = 13.0 + 6.0 * r2; R = H * (0.26 + 0.08 * r3); } // emergent
-    }
+    let hr = mushHR(I); var H = hr.x; var R = hr.y;
     H *= sizeF; R *= sizeF;
     // profile parameter 0..8 over the table points (mushrooms: smooth Catmull-Rom with analytic normals)
     let tp = f32(ring) * 8.0 / f32(NR);
     var pk: vec3f; var nn: vec3f;
-    if (isM) {
-      let pr = mushCR(tp); let dp = mushCR(tp + 0.04) - mushCR(tp - 0.04);
-      var r = pr.x * R;
-      if (tp >= 4.0) { r *= 1.0 + 0.05 * sin(a * 7.0 + f32(I.h & 63u)) * sstep(4.0, 5.5, tp); } // scalloped rim
-      pk = vec3f(cos(a) * r, pr.y * H, sin(a) * r);
-      nn = normalize(vec3f(cos(a) * dp.y * H, -dp.x * R, sin(a) * dp.y * H));
-      if (ring == NR) { nn = vec3f(0.0, 1.0, 0.0); }
-    } else {
-      pk = lathePt(I.kind, ring, a, H, R, I.h);
-      let pa = lathePt(I.kind, max(ring, 1u) - 1u, a, H, R, I.h);
-      let pb = lathePt(I.kind, min(ring + 1u, 8u), a, H, R, I.h);
-      let pc = lathePt(I.kind, ring, a + 0.3, H, R, I.h);
-      nn = normalize(cross(pb - pa, pc - pk));
-      if (ring == 8u) { nn = vec3f(0.0, 1.0, 0.0); }
-      // foliage reads as a soft volume: bend the facet normal toward the crown's centre-out direction
-      nn = normalize(mix(nn, normalize(pk - vec3f(0.0, 0.5 * H, 0.0)), 0.6));
-    }
+    let pr = mushCR(tp); let dp = mushCR(tp + 0.04) - mushCR(tp - 0.04);
+    var r = pr.x * R;
+    if (tp >= 4.0) { r *= 1.0 + 0.05 * sin(a * 7.0 + f32(I.h & 63u)) * sstep(4.0, 5.5, tp); } // scalloped rim
+    pk = vec3f(cos(a) * r, pr.y * H, sin(a) * r);
+    nn = normalize(vec3f(cos(a) * dp.y * H, -dp.x * R, sin(a) * dp.y * H));
+    if (ring == NR) { nn = vec3f(0.0, 1.0, 0.0); }
     // sway grows with height
-    let sw = sin(t * 0.5 + r1 * 9.0) * 0.04 * H * (pk.y / H) * (pk.y / H) * select(1.0, 0.25, I.x > 0.5 && isM);
+    let sw = sin(t * 0.5 + r1 * 9.0) * 0.04 * H * (pk.y / H) * (pk.y / H) * select(1.0, 0.25, I.x > 0.5);
     wp = I.p + pk + vec3f(sw * 0.8, 0.0, sw * 0.6);
     n = nn;
     loc = vec2f(f32(seg) / f32(NS), tp);
-    if (isM) {
-      let gc = glowCol(I.p.xz, r3);
-      let pl = pulseAt(I.p.xz, t);
-      alb = mix(vec3f(0.035, 0.025, 0.06), vec3f(0.06, 0.03, 0.08), r1);
-      emis = gc * pl;
-      shp = vec4f(H, R, r1, pl);
-      tr = 0.0;
-    } else {
-      alb = select(alb, vec3f(0.12, 0.1, 0.08), ring <= 1u);
-      shp = vec4f(H, R, r1, 0.0);
-      lobe = select(crownLobe(ring, a, I.h), 1.0, ring >= 8u); // out on a sub-crown (1) or in a fold (0)
-      tr = 0.25;
-    }
+    let gc = glowCol(I.p.xz, r3);
+    let pl = pulseAt(I.p.xz, t);
+    alb = mix(vec3f(0.035, 0.025, 0.06), vec3f(0.06, 0.03, 0.08), r1);
+    emis = gc * pl;
+    shp = vec4f(H, R, r1, pl);
+    tr = 0.0;
   } else {
     // crystal cluster / ice shard: 4 tilted hexagonal prisms with pointed tips
     let pj = vi / 72u; let rem = vi % 72u;
@@ -565,7 +523,7 @@ fn floraLit(n: vec3f, V: vec3f, alb: vec3f, sh: f32, ao: f32, tr: f32, kind: u32
   var col = alb * (sc * sh * max(ndl, 0.0) + lfAmb(n.y, alb) * ao) + tcol * sc * sh * (back + fwd) * ao;
   // soft sheen on leaves
   let hv = normalize(L + V);
-  col += sc * sh * pow(max(dot(n, hv), 0.0), 40.0) * 0.06 * select(1.0, 4.0, (kind == K_CRYSTAL || kind == K_SHARD));
+  col += sc * sh * pow(max(dot(n, hv), 0.0), 40.0) * select(select(0.06, 0.24, kind == K_CRYSTAL || kind == K_SHARD), 0.008, kind == K_CROWN || kind >= K_FIR); // (scanned leaves: their normals already scatter it)
   return col;
 }
 
@@ -581,7 +539,7 @@ struct FOut { @location(0) c: vec4f, @location(1) d: vec4f }
   var n = normalize(in.n);
   let kind = in.kind;
   let t = FR.time.x;
-  if (dot(n, V) < 0.0 && (kind < K_MUSH || kind >= K_SHRUB)) { n = -n; }
+  if (dot(n, V) < 0.0 && (kind < K_MUSH || (kind >= K_SHRUB && kind < K_FIR))) { n = -n; }
   let L = FR.sun.xyz;
   let sc = sunCol();
   var alb = in.alb;
@@ -704,35 +662,29 @@ struct FOut { @location(0) c: vec4f, @location(1) d: vec4f }
       alb = mix(alb, vec3f(0.3, 0.27, 0.14), rach * (1.0 - leaf) * 0.7);
       ao = mix(0.7, 1.0, sstep(0.0, 0.4, s));
     }
-  } else if (kind == K_CROWN) {
-    // foliage: the shell is closed and opaque (its leaves are a soft mottle); the cards on it are leaf clusters, a
-    // lobed outline of 7 leaves with a domed normal that blends into the crown's own volume. Shade is sky-lit, never
-    // black: the folds and the underside keep at least 0.6 of the ambient, and the sun side passes light through.
-    alb = mix(vec3f(luma(alb)), alb, 0.8);
-    if (in.shp.w > 0.5) {
-      let uv = in.loc; let r = length(uv);
-      let a = atan2(uv.y, uv.x) + in.shp.z * 6.2832;
-      let lf = pow(abs(cos(a * 3.5)), 0.7);                        // 7 leaves round the cluster
-      let outl = 0.62 + 0.3 * lf + 0.05 * sin(a * 13.0 + in.shp.z * 40.0);
-      alpha = aaStep(r - outl);
-      let rt = normalize(cross(vec3f(0.0, 1.0, 0.0), V) + vec3f(1e-4, 0.0, 0.0)); let up = cross(V, rt);
-      let z = sqrt(max(1.0 - r * r, 0.0));
-      n = normalize(n * 0.75 + (rt * uv.x + up * uv.y) * 0.45 + V * z * 0.25);
-      // single leaves: lighter blades with darker gaps toward the cluster's heart, a midrib down each
-      let rib = sstep(0.06, 0.0, abs(fract(a * 3.5 / 3.1416 + 0.5) - 0.5)) * sstep(0.15, 0.5, r);
-      alb *= (0.78 + 0.3 * lf * sstep(0.1, 0.6, r)) * (1.0 - 0.18 * rib) * (0.9 + 0.2 * in.shp.z);
-      ao = mix(0.72, 1.0, sstep(0.0, 0.7, r)) * mix(0.8, 1.0, sstep(-0.3, 0.5, in.n.y)); // lower clusters darker
-    } else {
-      let pw = in.wp * 3.0;
-      let na = vnoised(pw.xz + 0.37 * pw.y, 861u);
-      let nb = vnoised(pw.xy + 0.37 * pw.z, 862u);
-      n = normalize(n - vec3f(na.y + nb.y, nb.z, na.z) * 0.08 * sstep(60.0, 10.0, dist));
-      alb *= 0.82 + 0.25 * (0.6 * na.x + 0.4 * nb.x);
-      // the canopy's inner, lower layers are darker (older leaves, less light), but lit by the sky
-      ao = mix(0.62, 1.0, sstep(2.0, 6.5, in.loc.y));
-    }
-    ao = max(ao * in.prm.y, 0.6);
-    alb *= mix(0.88, 1.1, sstep(0.55, 1.0, in.prm.y));                // outer leaves on the sub-crowns lighter, younger
+  } else if (kind == K_CROWN || kind >= K_FIR) {
+    // scanned trees: a picture card (leaf cluster, bough, whole tree) or bark on the wood
+    let isCard = in.shp.w > 0.5; let tile = i32(in.shp.z + 0.5);
+    var uv = in.loc;
+    if (!isCard) { uv = vec2f(select(in.wp.x, in.wp.z, abs(n.x) > abs(n.z)), in.wp.y) * 0.45; }
+    let st = vec2f(uv.x, 1.0 - uv.y);
+    let c = textureSampleBias(treeCol, treeSmp, select(fract(st), st, isCard), tile, -0.6).rgb;
+    let m = textureSampleBias(treeNor, treeSmp, select(fract(st), st, isCard), tile, -0.6).xyz;
+    // the picture's frame on this surface (from derivatives: cards face any way)
+    let p1 = dpdx(in.wp); let p2 = dpdy(in.wp); let u1 = dpdx(uv); let u2 = dpdy(uv);
+    let sg = sign(u1.x * u2.y - u1.y * u2.x);
+    let T = normalize((p1 * u2.y - p2 * u1.y) * sg + vec3f(1e-9, 0.0, 0.0)); let B = normalize((p2 * u1.x - p1 * u2.x) * sg + vec3f(0.0, 1e-9, 0.0));
+    let tn = m.xy * 2.0 - 1.0; let tz = sqrt(max(1.0 - dot(tn, tn), 0.0));
+    if (isCard) {
+      var F = cross(T, B); if (dot(F, V) < 0.0) { F = -F; }
+      // leaves point every way; the crown as a whole still has a lit and a shaded side
+      n = normalize((T * tn.x + B * tn.y + F * tz) * 0.8 + n);
+      // coverage: a crisp leaf edge near, and far off (small mips average leaf and gap) the mean kept as it is
+      let mip = log2(max(max(length(u1), length(u2)) * 512.0, 1.0));
+      let far = clamp(mip * 0.28, 0.0, 1.0);
+      alpha = mix(clamp((m.z - 0.45) / max(fwidth(m.z), 1e-3) + 0.5, 0.0, 1.0), clamp(m.z * 1.7 - 0.08, 0.0, 1.0), far);
+    } else { n = normalize(n + (T * tn.x + B * tn.y) * 0.8); }
+    alb = mix(vec3f(luma(c)), c, 0.78) * in.alb * select(vec3f(1.0), vec3f(0.74, 0.95, 0.9), isCard && (tile == 2 || tile == 3 || tile == 5)); // (that scan's leaves are autumn olive)
   } else if (kind == K_CRYSTAL || kind == K_SHARD) {
     n = normalize(cross(dpdx(in.wp), dpdy(in.wp)));
     if (dot(n, V) < 0.0) { n = -n; }
@@ -743,9 +695,8 @@ struct FOut { @location(0) c: vec4f, @location(1) d: vec4f }
   }
 
   var col = floraLit(n, V, alb, in.prm.x, ao, tr, kind);
-  // a canopy's underside and inner leaves glow with the sky light passing down through the leaves above: shade
-  // stays green, never black
-  if (kind == K_CROWN) { col += alb * vec3f(1.1, 1.5, 0.6) * lfAmb(1.0, alb) * tr * 0.7 * (1.0 - 0.5 * max(n.y, 0.0)); }
+  // the shaded side of a crown still gets sky light through the leaves above it
+  if (kind == K_CROWN || kind >= K_FIR) { col += alb * vec3f(1.05, 1.2, 0.8) * lfAmb(1.0, alb) * 0.12 * ao; }
   if (VW.cam.w == 9.0) { col = emis; }
   if (VW.cam.w == 10.0) { col = col - emis; }
   col += emis;

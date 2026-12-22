@@ -23,7 +23,8 @@ Priorities when they conflict: **1 visual quality, 2 stable frame pacing at the 
 - No engine, no libraries at runtime. Raw WebGPU + WGSL. No WebGL fallback.
 - Everything procedural. No texture, model, font or audio files. Deliverable: one self-contained `index.html`.
   Trial on this branch (C, 2026-12-22: "make use of all existing solutions and own solutions that fit"): three
-  photo-scanned detail maps (rock x2, turf) are embedded in the same single file; `?scan=0` is the noise-only look.
+  photo-scanned detail maps (rock x2, turf) are embedded in the same single file; `?scan=0` is the noise-only look. Broadleaf trees and firs are drawn from scanned trees too (`src/fx/trees.js`, packed by `tools/flora-bake/`):
+  simplified wood plus a photographed cluster at each place the scan has leaves, and one picture card per tree beyond 150 m (flora layers 10, 11).
   Report its minified size.
 - **Zero per-frame JS allocations.** Everything preallocated; see section 9.
 - Assumed target spec (C has not confirmed): desktop Chrome, **RX 6650 XT, 1920x1080, 60 Hz**: GPU avg <= 11 ms,

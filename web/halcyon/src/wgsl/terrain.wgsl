@@ -170,6 +170,28 @@ fn scanTri(l: i32, p: vec3f, size: f32, fp: f32) -> vec4f {
 }
 // rockDetail from the scans: the jointed face at 61 m (buttresses and ledges, read from hundreds of metres) and at
 // 14 m, and the close surface at 2.7 m
+var<private> gFir: f32 = 0.0; // Alpine Crown: share of the cells here that hold a fir (flora.wgsl place)
+// sunlight left by the firs between p and the sun: each is a cone standing in its hashed cell
+fn firShade(q: vec2f, L: vec3f, grad: vec2f, keep: f32, y: f32) -> f32 {
+  if (L.y < 0.05 || FR.time.w < 0.5) { return 1.0; }
+  let ll = max(length(L.xz), 1e-3); let Lh = L.xz / ll; let sd = vec2f(-Lh.y, Lh.x); let tn = L.y / ll;
+  let hx = firHx(y); var s = 1.0;
+  let n = min(i32(21.0 / (tn * FIR_CELL)) + 2, 6);
+  for (var i = 0; i < n; i++) {
+    for (var j = -1; j <= 1; j++) {
+      let c = vec2i(floor((q + (Lh * f32(i) + sd * f32(j)) * FIR_CELL) / FIR_CELL));
+      let h = hu(c.x, c.y, FIR_SEED);
+      if (firRand(h, 4u) >= keep) { continue; }
+      let d = (vec2f(c) + vec2f(firRand(h, 1u), firRand(h, 2u))) * FIR_CELL - q;
+      let H = firTall(h, hx);
+      let v = (dot(d, Lh) * tn - dot(grad, d)) / H;                  // where the sun ray passes the tree, 0 foot .. 1 top
+      let w = H * 0.24 * (1.0 - v);
+      s *= 1.0 - 0.72 * sstep(w + 0.5, w - 0.7, abs(dot(d, sd))) * sstep(-0.04, 0.06, v) * sstep(1.0, 0.92, v);
+    }
+  }
+  return s;
+}
+
 fn rockScan(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
   let big = scanTri(0, p, 14.0 * sc, fp);
   var a = pow(max(big.x, 0.05), 1.35); var g = big.yzw * (0.7 + 0.5 * cr); // (joints read in shade by tone alone)
@@ -656,7 +678,11 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let gl2 = length(cd.yz);
   let down = select(vec2f(1.0, 0.0), -cd.yz / gl2, gl2 > 1e-4); // downhill in xz
   let tng = vec2f(-down.y, down.x);
-  let u = dot(p.xz, tng);
+  // On a face, u runs along the nearest of eight fixed bearings: with the exact contour direction, metres from the
+  // origin times the slightest turn of the face is many wavelengths of any pattern in u, which broke the limestone
+  // streaks into white speckle and bent the thread waterfalls into loops.
+  let uA = round(atan2(tng.y, tng.x) * (4.0 / 3.14159265)) * (3.14159265 / 4.0);
+  let u = dot(p.xz, select(tng, vec2f(cos(uA), sin(uA)), slope > 0.3));
 
   // realm skin weights: already shaped into drifting tongues by driftW (no thresholds, no outcrop noise)
   let wPaint = trg(M4v.x, 1u);
@@ -868,7 +894,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let topR = sstep(thick - 2.5, thick - 0.6, z);  // rubbly, browner flow top
     var bas = M1v.rgb * flowT * rd.x * vec3f(0.92, 0.95, 1.02);
     bas = mix(bas, bas * vec3f(1.2, 1.06, 0.92), topR * 0.4);
-    bas = mix(bas, vec3f(0.085, 0.055, 0.045) * (0.8 + 0.4 * rd.x), tuff * 0.8);
+    bas = mix(bas, vec3f(0.085, 0.055, 0.045) * (0.8 + 0.4 * rd.x), tuff * select(0.8, 0.35, SCAN));
     // the recess: the soft tuff weathers back under the massive flow above, a set-back band, not a painted line.
     // Its profile s(z) (0 on the face, 1 at full depth) steps in from the flow below and out under the overhang:
     // where s rises with height the rock faces up (a rubbly tread), where it falls it faces down (the dark underside
@@ -878,9 +904,11 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let stp2 = sstep(0.0, max(0.35, aaH), zr) * sstep(tb + aaH, tb - aaH * 0.5, zr);
     let dsdz = (stp2 - stp) / max(0.25, aaH); // d(setback)/d(height)
     let onWall = sstep(0.3, 0.6, slope);
-    bas *= 1.0 - (0.6 * stp + 0.2 * max(-dsdz, 0.0)) * onWall;
+    // (a recess comes and goes along the face; at full strength everywhere it drew a pale line round the cliff)
+    let recess = select(1.0, 0.1 + 0.5 * sstep(-0.2, 0.5, cvn(vec2f(u * (1.0 / 34.0), f32(cki * 3 + fid) * 1.7), 247u)), SCAN);
+    bas *= 1.0 - recess * (0.6 * stp + 0.2 * max(-dsdz, 0.0)) * onWall;
     // (dg.y > 0 tips the wall's normal down: dg.y = -ds/dz with a recess ~1.2 m deep)
-    dg += vec3f(0.0, -1.2 * clamp(dsdz, -1.5, 1.5), 0.0) * onWall * bl(1.0, fp);
+    dg += vec3f(0.0, -1.2 * recess * clamp(dsdz, -1.5, 1.5), 0.0) * onWall * bl(1.0, fp);
     dg += vec3f(down.x, 0.0, down.y) * (-topR * 0.25) * onWall * bl(1.5, fp);
     // columns: vertical joints in flows thicker than 9 m
     let wcol = bl(2.0, fp) * sstep(8.0, 12.0, thick) * (1.0 - tuff) * (1.0 - topR);
@@ -1128,9 +1156,10 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let bk = floor(bedS / 4.0);
     let bedPos = 4.0 * (bk + 0.3 + 0.4 * chf(i32(bk), 2, 287u));
     let bw = max(0.12, fp * 0.6);
-    let crack = (1.0 - sstep(bw * 0.4, bw, abs(bedS - bedPos))) * (0.12 / bw) * bl(1.0, fp) * wall;
+    let crack = (1.0 - sstep(bw * 0.4, bw, abs(bedS - bedPos))) * (0.12 / bw) * bl(1.0, fp) * wall
+      * select(1.0, 0.7 * sstep(0.1, 0.7, cvn(vec2f(u * (1.0 / 13.0), bk * 2.3), 295u)), SCAN); // (each opens only in stretches: whole rings at 4 m read as brickwork)
     // rillenkarren: sharp-crested runnels of ~0.7 m cut by rain into the upper walls, crests pale, troughs dark
-    let wkr = bl(0.7, fp) * wall;
+    let wkr = bl(select(0.7, 0.3, SCAN), fp) * wall * select(1.0, 0.5, SCAN); // (the scan brings its own runnels)
     var karr = 0.0;
     if (wkr > 0.0) {
       let kr = cvnd(vec2f(u * (1.0 / 0.7), h * (1.0 / 18.0)), 292u);
@@ -1139,12 +1168,12 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     }
     // each bed its own tone (horizontal breakup of the walls), slightly darker near the cracks; grey limestone,
     // paler on the flute and karren crests
-    var lime = M1v.rgb * (1.0 + 0.25 * flute + 0.45 * karr + 0.15 * nS) * sd.x * (0.84 + 0.3 * chf(i32(bk), 5, 287u) * bl(3.0, fp));
+    var lime = M1v.rgb * select(1.0, 1.25, SCAN) * (1.0 + 0.25 * flute + 0.45 * karr + 0.15 * nS) * sd.x * (0.84 + 0.3 * chf(i32(bk), 5, 287u) * bl(3.0, fp));
     lime = mix(lime, lime * vec3f(1.12, 0.97, 0.78), sstep(0.25, 0.75, cvn(vec2f(u * 0.04, h * 0.01), 284u)) * 0.45); // rare ochre stain
     // runoff biofilm: long blue-black streaks from the rims down, the darkest just below the canopy lip
     let streak = cvn(vec2f(u * 0.3, h * 0.015), 280u) * 0.5 + cvn(vec2f(u * 1.1, h * 0.05), 281u) * 0.3;
     let runoff = sstep(0.0, 0.4, -streak) * mix(0.55, 0.95, sstep(30.0, 4.0, below));
-    lime = mix(lime, luma(lime) * vec3f(0.36, 0.37, 0.4), runoff);
+    lime = mix(lime, luma(lime) * vec3f(0.5, 0.51, 0.53), runoff);
     lime *= 1.0 - 0.6 * min(crack, 1.0);
     // ledges with clinging green: any less-steep spot on a wall, and the lips of bedding cracks
     let ledgeV = sstep(0.5, 0.3, slope) * onPillar * fineGeo;
@@ -1158,7 +1187,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     if (wfe > 0.0) {
       let fb = 1.0 - sstep(0.2, 0.9, abs(bedS - bedPos + 0.25));
       if (fb > 0.0 || !KN_SWALL) { // (only near a bed: the same picture)
-        let fern = fb * sstep(0.15, 0.55, cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
+        let fern = fb * sstep(select(0.15, 0.5, SCAN), select(0.55, 0.8, SCAN), cvn(vec2f(u * (1.0 / 0.9), bk * 3.1), 291u));
         lime = mix(lime, M0v.rgb * vec3f(0.8, 0.95, 0.6) * (0.7 + 0.5 * nS), fern * wfe * 0.9);
       }
     }
@@ -1556,17 +1585,23 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
       let bd = sstep(0.7, 0.8, cvn(rotq(p.xz * (1.0 / 2.5)), 487u) + 0.15 * nS);
       mead = mix(mead, M1v.rgb * (1.05 + 0.2 * gd.x), bd * wb * 0.85);
     }
+    // (hay meadow, not a lawn: seed heads and dry stalks grey the green, in patches the size of a field and of a stride)
+    mead = mix(vec3f(luma(mead)) * vec3f(1.08, 1.0, 0.78), mead, 0.62) * (0.8 + 0.14 * nS * bl(3.1, fp) + 0.16 * wvn(rotq(p.xz * (1.0 / 11.0)), 488u, bl(11.0, fp)));
     // forest: dense dark conifer clumps with gaps, a few golden larch
     // (slope = 1 - n.y: 0.2 is ~37 deg, 0.5 is 60 deg); a ragged tree line around 500 m
-    let fz = sstep(10.0, 50.0, hz) * sstep(620.0, 480.0, hz + 60.0 * nS + 40.0 * nM) * sstep(0.5, 0.38, slope + 0.05 * nS);
     var forest = vec3f(0.035, 0.06, 0.03);
     let wtr = bl(14.0, fp);
-    if (wtr > 0.0 && fz > 0.01) {
+    if (wtr > 0.0 && dist > 470.0) {
       let cl = cvn(rotq(p.xz * (1.0 / 14.0)), 480u) + 0.35 * wvn(p.xz * (1.0 / 5.0), 484u, bl(5.0, fp));
       forest = mix(vec3f(0.06, 0.09, 0.04), vec3f(0.025, 0.04, 0.02), sstep(-0.5, 0.6, cl) * wtr);
       forest = mix(forest, vec3f(0.3, 0.24, 0.07), sstep(0.7, 0.95, cvn(rotq(p.xz * (1.0 / 22.0)) + 3.0, 481u)) * 0.3 * wtr); // larch
     }
-    let fd = fz * sstep(-0.9, -0.55, nM + 0.4 * nL); // a continuous dark belt with a few clearings
+    // the trees themselves stand to ~700 m (flora layers 10, 11); the painted canopy takes over beyond them, and under
+    // them lies a forest floor: needles, moss, bare earth
+    let fdA = alpForest(nL, nM, slope, h);
+    let fd = fdA * sstep(480.0, 720.0, dist);
+    gFir = firKeep(fdA, slope, h);
+    mead = mix(mead, mix(vec3f(0.05, 0.06, 0.028), vec3f(0.085, 0.068, 0.042), sstep(-0.3, 0.5, nS + 0.6 * gd.x)), fdA * 0.75);
     // a bumpy canopy: crowns catch light on their sun side (a normal, so it reads at distance too)
     let wcn = bl(7.0, fp);
     if (wcn > 0.0 && fd > 0.01) { let cn = cvnd(rotq(p.xz * (1.0 / 7.0)), 486u); dg += vec3f(cn.y, 0.0, cn.z) * 0.35 * fd * wcn; }
@@ -1820,9 +1855,16 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     if (isOff(OFF_TSHADOW)) { sh = 1.0; }
     sh *= cloudShadow(p, L, rw); // cloud shadows (common.wgsl, same coverage field as the cloud pass)
   }
+  // the firs' own shadows (the trees are drawn by flora.wgsl; the ground works out where each one stands)
+  let wFir = trg(M7v.z, 8u);
+  if (sh > 0.01 && wFir > 0.5 && dist < 420.0 && gFir > 0.0) { sh *= mix(firShade(p.xz, L, cd.yz, gFir, h), 1.0, sstep(260.0, 420.0, dist)); }
   // occlusion from the baked ring concavity at three scales and the baked sky visibility
   let occ = max(ca, 0.0) * 0.9 + max(cb, 0.0) * 1.6 + max(cc, 0.0) * 2.2;
   var ao = select(clamp(1.0 - occ, 0.3, 1.0) * clamp(1.0 - max(conc, 0.0) * 0.5, 0.55, 1.0) * mix(0.5, 1.0, vis), 1.0, isOff(OFF_TAO));
+
+  // a cliff in the open still sees about half the sky: the ring concavity is measured across the wall's own drop, so
+  // at its foot the three factors multiplied to a tenth and shaded walls went black
+  ao = max(ao, 0.5 * sstep(0.35, 0.7, slope) * mix(0.6, 1.0, vis));
 
   // Slot Canyons: on a wall every baked per-texel term (shadow, sky visibility, concavity) is one value down a whole
   // texel column, so it prints vertical stripes; the wall's light follows its depth in the slot instead: the sky

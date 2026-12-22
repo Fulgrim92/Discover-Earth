@@ -64,7 +64,7 @@ Water is found with published methods, implemented here: priority-flood depressi
 Mulla, "Priority-flood: An optimal depression-filling and watershed-labeling algorithm", 2014) and D8 flow routing
 (O'Callaghan and Mark, 1984).
 HALCYON's embedded surface scans (`web/halcyon/src/scans/`, packed by `web/halcyon/tools/scans.py`):
-[Poly Haven](https://polyhaven.com) Marble Cliff 01 and Rock Face 03, ambientCG Grass004, all CC0 1.0. Their tiling follows
+[Poly Haven](https://polyhaven.com) Marble Cliff 01, Rock Face 03, Tree Small 02, Island Tree 01, 02 and 03, and Fir Sapling Medium, ambientCG Grass004, all CC0 1.0. Their tiling follows
 Morten Mikkelsen, "Practical Real-Time Hex-Tiling" (JCGT 2022).
 
 Reference photos (`content/references/`), from Wikimedia Commons, each credited with author and licence in its
