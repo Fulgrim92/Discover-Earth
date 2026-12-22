@@ -1,0 +1,10 @@
+{
+  "name": "engine-trial-three",
+  "private": true,
+  "type": "module",
+  "description": "Throwaway look trial: the Saksun valley in three.js r188 WebGPURenderer, for comparing with HALCYON's raw-WebGPU renderer.",
+  "dependencies": {
+    "meshoptimizer": "^1.3.0",
+    "three": "0.188.0"
+  }
+}
