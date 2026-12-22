@@ -126,6 +126,63 @@ fn vn3d(p: vec3f) -> vec4f {
   return vec4f(v * 2.0 - 1.0, gr * 2.0);
 }
 
+// ---- photo-scanned detail (fx/scans.js): what noise cannot draw, the joints and chipped faces of real rock ----
+const SCAN_BEGIN: i32 = 0;
+@group(2) @binding(7) var scanT: texture_2d_array<f32>; // cliff, rock, turf: normal xy, brightness / 2
+@group(2) @binding(8) var scanS: sampler;
+const SCAN: bool = true;
+// One tap of a scan without a visible repeat: hex tiling after Mikkelsen, "Practical Real-Time Hex-Tiling" (JCGT 2022;
+// demo code MIT). Each hexagon reads the scan at its own offset and the three nearest blend by sharpened weights. No
+// rotation: joints stay vertical and beds level. Returns (slope along u, slope along -v, brightness ratio).
+fn scanTap(l: i32, uv: vec2f, lod: f32) -> vec3f {
+  let g = uv * 2.2;
+  let sk = vec2f(g.x - g.y * 0.57735027, g.y * 1.15470054);
+  let b = floor(sk); let f = sk - b;
+  let z = 1.0 - f.x - f.y;
+  let s = select(0.0, 1.0, z < 0.0); let s2 = 2.0 * s - 1.0;
+  var w = pow(max(vec3f(-z * s2, s - f.y * s2, s - f.x * s2), vec3f(0.0)), vec3f(6.0));
+  w /= w.x + w.y + w.z;
+  let id = vec2i(b); let si = i32(s);
+  var r = vec3f(0.0); var ws = 0.0;
+  for (var i = 0; i < 3; i++) {
+    if (w[i] < 0.05) { continue; }
+    var c = id + vec2i(si, si);
+    if (i == 1) { c = id + vec2i(si, 1 - si); } else if (i == 2) { c = id + vec2i(1 - si, si); }
+    let o = vec2f(chf(c.x, c.y, 610u), chf(c.x, c.y, 611u));
+    r += textureSampleLevel(scanT, scanS, uv + o, l, lod).xyz * w[i]; ws += w[i];
+  }
+  r /= ws; gCost += 3.0;
+  let n = r.xy * 2.0 - 1.0;
+  return vec3f(-n / sqrt(max(1.0 - dot(n, n), 0.09)), 2.0 * r.z);
+}
+const SCAN_END: i32 = 0;
+var<private> gScanN: vec3f; // the ground normal (terrainShade), picks the projection planes
+// a scan on any face, tile m wide: projected along the one to three axes the face looks down; (brightness, dH/dp)
+fn scanTri(l: i32, p: vec3f, size: f32, fp: f32) -> vec4f {
+  let lod = max(log2(fp * 1024.0 / size) - 0.5, 0.0);
+  var w = pow(abs(gScanN), vec3f(5.0)); w /= w.x + w.y + w.z;
+  w = max(w - 0.08, vec3f(0.0)); w /= w.x + w.y + w.z;
+  var r = vec4f(0.0); let q = p / size;
+  if (w.x > 0.0) { let t = scanTap(l, vec2f(q.z, -q.y), lod); r += vec4f(t.z, 0.0, t.y, t.x) * w.x; }
+  if (w.z > 0.0) { let t = scanTap(l, vec2f(q.x, -q.y) + 0.37, lod); r += vec4f(t.z, t.x, t.y, 0.0) * w.z; }
+  if (w.y > 0.0) { let t = scanTap(l, q.xz + 0.71, lod); r += vec4f(t.z, t.x, 0.0, -t.y) * w.y; }
+  return r;
+}
+// rockDetail from the scans: the jointed face at 61 m (buttresses and ledges, read from hundreds of metres) and at
+// 14 m, and the close surface at 2.7 m
+fn rockScan(p: vec3f, fp: f32, sc: f32, cr: f32) -> vec4f {
+  let big = scanTri(0, p, 14.0 * sc, fp);
+  var a = pow(max(big.x, 0.05), 1.35); var g = big.yzw * (0.7 + 0.5 * cr); // (joints read in shade by tone alone)
+  let far = scanTri(0, p + vec3f(9.0, 23.0, 5.0), 61.0 * sc, fp);
+  a *= pow(max(far.x, 0.05), 1.2); g += far.yzw * (0.8 + 0.5 * cr);
+  let wf = bl(0.5 * sc, fp);
+  if (wf > 0.0) {
+    let s = scanTri(1, p, 2.7 * sc, fp);
+    a *= mix(1.0, s.x, wf); g += s.yzw * wf;
+  }
+  return vec4f(clamp(a, 0.3, 1.5), g);
+}
+
 // rock surface: lumps, grain and cracks from 3D noise (no stretching on cliffs). Returns (albedo factor, dH/dp).
 // sc scales the pattern (basalt fine, limestone coarse); cr is the crack strength.
 // two fixed 3D rotations (orthonormal) that take value noise off the world axes: its lattice otherwise shows as
@@ -139,7 +196,7 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32, fine: bool) -> vec4f {
   // where a cliff is tens to hundreds of pixels tall, instead of smooth plastic between the mesh's own folds. Each
   // facet takes its own tone (weathered or fresh rock). 3D and rotated: no streaks down a face, no lattice.
   let lF = 30.0 * sc; let wF = bl(lF, fp) * cr;
-  if (wF > 0.0) {
+  if (wF > 0.0 && !SCAN) {
     let f0 = vn3d(RQ2 * (p / lF) + vec3f(11.0, 3.0, 7.0));
     g -= sign(f0.x) * (transpose(RQ2) * f0.yzw) * (0.32 * wF);
     a += (0.14 * f0.x - 0.2 * (1.0 - sstep(0.0, 0.18, abs(f0.x)))) * wF;
@@ -150,6 +207,7 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32, fine: bool) -> vec4f {
       a += (0.08 * g0.x - 0.16 * (1.0 - sstep(0.0, 0.15, abs(g0.x)))) * wG;
     }
   }
+  if (SCAN) { let s = rockScan(p, fp, sc, cr); return vec4f(clamp(a * s.x, 0.25, 1.52), g + s.yzw); }
   let l0 = 3.1 * sc; let w0 = bl(l0, fp);
   if (w0 > 0.0) {
     let n0 = vn3d(RQ1 * (p / l0) + vec3f(0.0, 0.0, 17.0));
@@ -188,6 +246,7 @@ fn rockDetail(p: vec3f, fp: f32, sc: f32, cr: f32, fine: bool) -> vec4f {
 // (1 unit) instead of a 3D one (2.2). tg: the contour tangent (xz). p is the stretched point rockDetail takes.
 fn rockStoneWall(p: vec3f, fp: f32, u: f32, tg: vec2f) -> vec4f {
   var r = rockDetail(p, fp, 1.6, 0.6, false);
+  if (SCAN) { return r; }
   let l1 = 0.42 * 1.6; let w1 = bl(l1, fp);
   if (w1 > 0.0) {
     let n = cvnd(rotq(vec2f(u, p.y) * (1.0 / l1)) + vec2f(2.3, 8.1), 296u);
@@ -206,6 +265,13 @@ fn rockStoneWall(p: vec3f, fp: f32, u: f32, tg: vec2f) -> vec4f {
 // ground surface (soil, turf): 2D bumps in xz, band-limited. Returns (height-ish value, dH/dx, dH/dz, 0)
 fn groundDetail(xz: vec2f, fp: f32) -> vec4f {
   var v = 0.0; var g = vec2f(0.0);
+  if (SCAN) { // the turf scan at two sizes, so neither tile shows
+    let wa = bl(0.6, fp);
+    if (wa > 0.0) { let s = scanTap(2, xz * (1.0 / 2.1), max(log2(fp * 1024.0 / 2.1) - 0.5, 0.0)); g += vec2f(s.x, -s.y) * (0.4 * wa); v += (s.z - 1.0) * 1.6 * wa; }
+    let wb = bl(2.0, fp);
+    if (wb > 0.0) { let s = scanTap(2, rotq(xz) * (1.0 / 9.3), max(log2(fp * 1024.0 / 9.3) - 0.5, 0.0)); g += rotT(vec2f(s.x, -s.y)) * (0.15 * wb); v += (s.z - 1.0) * 1.0 * wb; }
+    return vec4f(clamp(v, -1.5, 1.8), g, 0.0);
+  }
   let w0 = bl(1.7, fp);
   // rotated domains (rotq, ~37 deg; its transpose brings the gradient back), never on world axes
   if (w0 > 0.0) { let n = cvnd(rotq(xz * (1.0 / 1.7)), 230u); g += rotT(n.yz) * (0.07 * w0); v += n.x * 0.5 * w0; }
@@ -547,6 +613,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var fwhv = fwh;
   if (gBakeL >= 0) { fwhv = min(length(cd.yz) * tx * (512.0 / MATN), 4.0); }
   let gn = normalize(vec3f(-cd.y, 1.0, -cd.z));
+  gScanN = gn;
   let slope = 1.0 - gn.y;
   let h = p.y;
   let ndvG = max(dot(gn, V), 0.04);
@@ -694,7 +761,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   var heather = 0.0;
   dg += rd.yzw * rockW;
   if (wBaseA > 0.01) {
-  var grass = M0v.rgb * (0.85 + 0.22 * nL + 0.12 * gd.x);
+  var grass = M0v.rgb * (0.85 + 0.22 * nL + select(0.12, 0.3, SCAN) * gd.x);
   // pasture is never one green: drier, yellower sward and lusher, bluer-green patches tens of metres across
   grass *= mix(vec3f(0.92, 0.98, 1.06), vec3f(1.14, 1.04, 0.8), sstep(-0.45, 0.45, nM + 0.35 * nL));
   grass = mix(grass, grass * vec3f(1.22, 1.28, 0.8), ridge * 0.6); // yellow-green on the dry crests

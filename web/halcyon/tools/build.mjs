@@ -33,7 +33,7 @@ const wgslPlugin = {
 const r = await esbuild.build({
   entryPoints: [path.join(root, 'src/main.js')],
   bundle: true, format: 'esm', write: false, minify: !dev, target: 'es2022', legalComments: 'none',
-  plugins: [wgslPlugin],
+  plugins: [wgslPlugin], loader: { '.jpg': 'dataurl' }, // src/scans: photo-scanned detail, embedded
 });
 const js = r.outputFiles[0].text.replace(/<\/script/gi, '<\\/script');
 const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +

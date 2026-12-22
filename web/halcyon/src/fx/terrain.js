@@ -3,6 +3,7 @@
 import { G, H, shader, pipeline, bindGroup, buffer, FO, tsBoth, TS_TSHADE } from '../gpu.js';
 import { recordCost } from '../perf.js';
 import { LEVELS, T0, clip } from './clipmap.js';
+import { scans } from './scans.js';
 import CLIP from '../wgsl/clip.wgsl';
 import TERRAIN from '../wgsl/terrain.wgsl';
 import SKY from '../wgsl/sky.wgsl';
@@ -62,6 +63,7 @@ export function init(ctx) {
   // it TRG is a plain const, so the play build carries no pipeline-overridable constant at all
   const trgQ = new URLSearchParams(location.search).get('trg');
   if (!trgQ) tsrc = tsrc.replace(/override TRG\b/, 'const TRG');
+  if (new URLSearchParams(location.search).get('scan') === '0') tsrc = tsrc.replace(/const SCAN: ?bool ?= ?true/, 'const SCAN: bool=false');
   const src = ms ? tsrc : tsrc.replace('texture_multisampled_2d<f32>', 'texture_2d<f32>')
     .replace('texture_depth_multisampled_2d', 'texture_depth_2d').replace('const TNS: i32 = 4;', 'const TNS: i32 = 1;');
   const mod = shader(CLIP + src, 'terrain');
@@ -74,6 +76,8 @@ export function init(ctx) {
     { binding: 1, visibility: vis, texture: { sampleType: 'depth', viewDimension: '2d', multisampled: ms } },
     // the baked macro material (clipmap.js, terrain.wgsl matFetch)
     ...[2, 3, 4, 5].map((b) => ({ binding: b, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d-array' } })),
+    { binding: 7, visibility: vis, texture: { sampleType: 'float', viewDimension: '2d-array' } }, // scans.js
+    { binding: 8, visibility: vis, sampler: {} },
     ...(tcOn ? [{ binding: 6, visibility: vis, buffer: { type: 'storage' } }] : [])] });
   const add = { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' } };
   let trgMask = 0xffffffff;
@@ -85,7 +89,11 @@ export function init(ctx) {
   const a = src.indexOf(';', src.indexOf('MAT_FETCH_BEGIN')) + 1, b = src.lastIndexOf('const', src.indexOf('MAT_FETCH_END'));
   if (a <= 0 || b < a) throw new Error('terrain.wgsl: MAT_FETCH markers missing');
   const bsrc = src.slice(0, a) + 'fn matFetch(l: u32, e: f32, xz: vec2f) -> MatS { var m: MatS; return m; }\n' + src.slice(b);
-  const bmod = shader(CLIP + bsrc, 'terrain material bake');
+  // (its group 2 is empty: no scans there either, the noise detail is what bakes)
+  const sa = bsrc.indexOf(';', bsrc.indexOf('SCAN_BEGIN')) + 1, sb = bsrc.lastIndexOf('const', bsrc.indexOf('SCAN_END'));
+  if (sa <= 0 || sb < sa) throw new Error('terrain.wgsl: SCAN markers missing');
+  const bsrc2 = bsrc.slice(0, sa) + 'const SCAN: bool=false;fn scanTap(l: i32, uv: vec2f, lod: f32) -> vec3f { return vec3f(0.0); }\n' + bsrc.slice(sb);
+  const bmod = shader(CLIP + bsrc2, 'terrain material bake');
   const empty = d.createBindGroupLayout({ label: 'empty', entries: [] });
   const bglMat = d.createBindGroupLayout({ label: 'material bake', entries: [{ binding: 0, visibility: vis, buffer: { type: 'uniform' } }] });
   // (only when the baked path is on: off=tlive, the default until tbake=1, skips the bake pass entirely)
@@ -129,7 +137,10 @@ export function setup(ctx, camX, camZ) {
 
 // (re)bind to the view targets: the opaque pass's dist target (MSAA when on) and depth, and the resolved scene
 export function bind(ctx, t) {
-  bgShade = bindGroup(bglShade, tcOn ? [t.distSV, t.depthSV, ...clip.matViews, tcBuf] : [t.distSV, t.depthSV, ...clip.matViews]);
+  const e = [t.distSV, t.depthSV, ...clip.matViews].map((resource, binding) => ({ binding, resource }));
+  e.push({ binding: 7, resource: scans.view }, { binding: 8, resource: scans.sampler });
+  if (tcOn) e.push({ binding: 6, resource: { buffer: tcBuf } });
+  bgShade = G.device.createBindGroup({ layout: bglShade, entries: e });
   tcSize[0] = t.w; tcSize[1] = t.h;
   shadeDesc = { colorAttachments: [{ view: t.sceneV, loadOp: 'load', storeOp: 'store' }], timestampWrites: tsBoth(TS_TSHADE) };
 }

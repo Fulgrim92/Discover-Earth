@@ -20,6 +20,7 @@
 //   grab=<n>         live mode (the real loop, no shot): after n frames stop, read the frame back like a shot and
 //                    report __halcyon.campose / .time, so tools/livecheck.mjs can render the same pose with shot=1
 //   campose=x,y,z,qx,qy,qz,qw,fovY(rad)  static shots: exact camera (overrides realm/pos/yaw/pitch/fov)
+//   scan=0           terrain detail from noise only, without the photo-scanned rock and turf
 //   f32=0            behave as if the adapter had no float32-filterable (the target RX 6650 XT / D3D12 path); every
 //                    tools/ gate passes it unless told f32=1
 //   off=<list>       ablation for benching: comma list of OFF_NAMES (flora, fauna, particles, tshadow, tdetail, tao,
@@ -55,6 +56,7 @@ import { CLK, C_DT, C_TIME, C_FRAME_MS, C_PREV } from './clock.js';
 import { quatFromYawPitchRoll, quatRotate, mat4ViewRot, mat4PerspRevZ, mat4Mul, mat4Invert } from './math.js';
 import * as clipmap from './fx/clipmap.js';
 import * as terrain from './fx/terrain.js';
+import * as scans from './fx/scans.js';
 import * as clouds from './fx/clouds.js';
 import * as composite from './fx/composite.js';
 import * as post from './fx/post.js';
@@ -362,6 +364,7 @@ async function init() {
   perf.dyn.timer = G.timestamp;
   terrain.weather[0] = num('rain', 0); terrain.weather[1] = num('wet', 0); // weather stub (fx/terrain.js)
   WXO[0] = num('rain', -1); WXO[1] = num('wet', -1); // rain=/wet= override the weather field (prepareFrame)
+  await scans.init(); // photo-scanned rock and turf (scan=0: noise detail as before)
   clipmap.init(ctx); terrain.init(ctx); clouds.init(ctx); composite.init(ctx); rings.init(ctx); drone.init(ctx); post.init(ctx);
   flora.init(ctx); fauna.init(ctx); particles.init(ctx);
   if (XR.state > 0) xrfx.init(ctx);
