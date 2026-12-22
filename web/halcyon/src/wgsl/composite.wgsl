@@ -157,20 +157,41 @@ fn saltEdgeW(xz: vec2f) -> f32 {
 
 // march the height clipmaps along a reflected ray; returns hit colour or sky
 fn reflectRay(P: vec3f, R: vec3f, rw: RWt, pix: f32) -> vec3f {
-  // geometric steps from a per-pixel jittered start (step shells become grain), then bisection between the last
+  // geometric steps (28 of them reach ~4 km; at 1.2x they ended at ~1.3 km, on a ragged line where a mountain stood
+  // beyond) from a per-pixel jittered start (step shells become grain), then bisection between the last
   // miss and the first hit, so the reflected shore line is not a staircase of step shells
   var t = (1.0 + length(P - VW.cam.xyz) * 0.003) * (1.0 + 0.2 * gJit);
   var lv = clipLevel(P.xz, 0u, 8.0);
   var hit = false; var hp = vec3f(0.0);
   var tp = 0.0; var pen = 0.0;
+  var nr = 1e9; var na = 0.0; var nb = 0.0; // closest miss: clearance as a share of its step, and the steps around it
   for (var i = 0; i < 28; i++) {
     let q = P + R * t;
     if (q.y > 1200.0) { break; }
     lv = clipLevel(q.xz, lv, 8.0);
     let h = clipH(lv, q.xz);
     if (q.y < h) { hit = true; pen = h - q.y; break; }
+    let st = t * 0.25 + 1.0; let cl = (q.y - h) / st;
+    if (cl < nr) { nr = cl; na = tp; nb = t + st; }
     tp = t;
-    t = t * 1.2 + 1.0;
+    t = t + st;
+  }
+  // The jittered steps hop over a ridge top in some pixels and catch it in the next, and a first hit just inside it
+  // reads as a graze: both printed white dots and a dithered edge on still water. So look again, finely, round the
+  // closest miss, and take the depth of a hit from the deepest of a few taps past it.
+  if (!hit && nr < 0.6) {
+    var pt = na;
+    for (var k = 1; k <= 6; k++) {
+      let tm = mix(na, nb, f32(k) / 7.0); let q = P + R * tm;
+      let dp = clipH(clipLevel(q.xz, lv, 8.0), q.xz) - q.y;
+      if (dp > 0.0) { if (!hit) { hit = true; tp = pt; t = tm; } pen = max(pen, dp); }
+      pt = tm;
+    }
+  } else if (hit) {
+    for (var k = 1; k <= 3; k++) {
+      let q = P + R * (tp + (t - tp) * (0.55 + 0.45 * f32(k))); // from inside the last step to one step past the hit
+      pen = max(pen, clipH(clipLevel(q.xz, lv, 8.0), q.xz) - q.y);
+    }
   }
   var cover = 0.0; // how much of the pixel the reflected land covers (soft at grazing silhouettes)
   if (hit) {

@@ -176,19 +176,25 @@ fn firShade(q: vec2f, L: vec3f, grad: vec2f, keep: f32, y: f32) -> f32 {
   if (L.y < 0.05 || FR.time.w < 0.5) { return 1.0; }
   let ll = max(length(L.xz), 1e-3); let Lh = L.xz / ll; let sd = vec2f(-Lh.y, Lh.x); let tn = L.y / ll;
   let hx = firHx(y); var s = 1.0;
-  let n = min(i32(21.0 / (tn * FIR_CELL)) + 2, 6);
+  // walk the grid along its axis nearer the sun's bearing, three cells across at each step: every cell once (steps
+  // along the bearing itself met some cells twice and skipped others, which showed as blocks in the shade)
+  let ax = select(0, 1, abs(Lh.y) > abs(Lh.x)); let g = q / FIR_CELL; let base = vec2i(floor(g));
+  let dir = select(-1, 1, Lh[ax] > 0.0); let rise = Lh[1 - ax] / abs(Lh[ax]);
+  let n = min(i32(21.0 / tn * abs(Lh[ax]) / FIR_CELL) + 2, 7);
   for (var i = 0; i < n; i++) {
+    let mid = i32(floor(g[1 - ax] + rise * f32(i)));
     for (var j = -1; j <= 1; j++) {
-      let c = vec2i(floor((q + (Lh * f32(i) + sd * f32(j)) * FIR_CELL) / FIR_CELL));
+      var c = vec2i(0); c[ax] = base[ax] + dir * i; c[1 - ax] = mid + j;
       let h = hu(c.x, c.y, FIR_SEED);
       // (keep is this pixel's, not the tree's: a tree near the threshold fades its shadow instead of cutting it off)
       let on = clamp((keep - firRand(h, 4u)) * 10.0 + 0.5, 0.0, 1.0);
       if (on <= 0.0) { continue; }
       let d = (vec2f(c) + vec2f(firRand(h, 1u), firRand(h, 2u))) * FIR_CELL - q;
       let H = firTall(h, hx);
-      let v = (dot(d, Lh) * tn - dot(grad, d)) / H;                  // where the sun ray passes the tree, 0 foot .. 1 top
-      let w = H * 0.24 * (1.0 - v);
-      s *= 1.0 - 0.72 * on * sstep(w + 0.9, w - 1.1, abs(dot(d, sd))) * sstep(-0.04, 0.06, v) * sstep(1.0, 0.92, v);
+      let along = dot(d, Lh);
+      let v = (along * tn - dot(grad, d)) / H;                       // where the sun ray passes the tree, 0 foot .. 1 top
+      let w = min(H * 0.24 * (1.0 - v), 3.4);
+      s *= 1.0 - 0.72 * on * sstep(w + 0.9, w - 1.1, abs(dot(d, sd))) * sstep(-0.04, 0.06, v) * sstep(1.0, 0.92, v) * sstep(36.0, 28.0, along);
     }
   }
   return s;
@@ -894,7 +900,7 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
     let aaH = max(fwhv, 0.15);
     let tuff = sstep(tb + aaH, tb - aaH * 0.5, z);
     let topR = sstep(thick - 2.5, thick - 0.6, z);  // rubbly, browner flow top
-    var bas = M1v.rgb * flowT * rd.x * vec3f(0.92, 0.95, 1.02);
+    var bas = M1v.rgb * select(1.0, 1.3, SCAN) * flowT * rd.x * vec3f(0.92, 0.95, 1.02);
     bas = mix(bas, bas * vec3f(1.2, 1.06, 0.92), topR * 0.4);
     bas = mix(bas, vec3f(0.085, 0.055, 0.045) * (0.8 + 0.4 * rd.x), tuff * select(0.8, 0.35, SCAN));
     // the recess: the soft tuff weathers back under the massive flow above, a set-back band, not a painted line.
@@ -1883,7 +1889,11 @@ fn terrainShade(p: vec3f, fragXY: vec2f, fwh: f32) -> FOut {
   let hor = S3v.rgb * S3v.w;
   let skyUp = mix(hor, zen, 0.55) * S6v.x + S7v.rgb * S7v.w;
   let ground = (hor * 0.25 + alb * sunC * max(L.y, 0.0) * 0.6) * S6v.w;
-  let amb = mix(ground, skyUp, 0.5 + 0.5 * n.y) * ao;
+  // the sky is brighter on the sun's side, so relief still reads in the shade: a facet turned toward it is lighter,
+  // one turned away darker, than the face it sits on (without this a shaded cliff was one flat tone)
+  let skySide = vec3f(Lh.x * 0.8, 0.6, Lh.y * 0.8);
+  let relief = clamp(1.0 + 1.1 * dot(n - gn, skySide) + 0.15 * dot(gn, skySide), 0.45, 1.7);
+  let amb = mix(ground, skyUp, 0.5 + 0.5 * n.y) * ao * relief;
   // energy conserving: what the surface reflects specularly (Schlick at the view angle) does not also diffuse
   let fr = f0 + (1.0 - f0) * pow(1.0 - max(dot(n, V), 0.0), 5.0);
   let kd = 1.0 - fr * (1.0 - 0.6 * rough);
